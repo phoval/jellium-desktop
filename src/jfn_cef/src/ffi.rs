@@ -188,13 +188,29 @@ pub(crate) fn jfn_cef_initialize(
     let settings_path = jfn_paths::config_dir().join("settings.json");
     jfn_config::settings_init(&settings_path);
 
+    // Follow the OS locale so jellyfin-web's "auto" language mode (and our
+    // overlay) pick the system language instead of always defaulting to
+    // English. Per CEF docs, `accept_language_list` is what drives the
+    // `navigator.language` JS attribute and the Accept-Language header, while
+    // `locale` selects Chromium's own UI resource bundle (context menus, error
+    // pages); we set both. `locale` is ignored on Linux, where CEF parses the
+    // LANGUAGE/LC_*/LANG env vars instead, but `accept_language_list` still
+    // applies. Resolve `locale` against the shipped `locales/*.pak` files (e.g.
+    // `fr-FR` -> `fr`) and fall back to `en-US` when detection or matching fails.
+    let system_locale = sys_locale::get_locale()
+        .and_then(|raw| normalize_locale(&raw))
+        .unwrap_or_else(|| "en-US".to_string());
+    let cef_locale = resolve_cef_locale(&system_locale, paths.locales_dir_path.as_deref());
+    let accept_language_list = build_accept_language(&system_locale);
+
     let mut settings = Settings {
         no_sandbox: 1,
         windowless_rendering_enabled: 1,
         disable_signal_handlers: 1,
         log_severity: options.log_severity.native(),
         remote_debugging_port: options.remote_debugging_port.native(),
-        locale: CefString::from("en-US"),
+        locale: CefString::from(cef_locale.as_str()),
+        accept_language_list: CefString::from(accept_language_list.as_str()),
         user_agent: CefString::from(concat!(
             "Mozilla/5.0 jellium-desktop/",
             env!("JFN_APP_VERSION")
@@ -312,6 +328,78 @@ pub(crate) fn jfn_cef_shutdown(runtime: &crate::InitializedCef) {
 
 // ---- helpers ---------------------------------------------------------------
 
+/// Normalize a raw OS locale string into a BCP-47-like tag (`fr_FR.UTF-8` -> `fr-FR`).
+/// Returns `None` for empty or POSIX sentinel locales (`C`, `POSIX`).
+fn normalize_locale(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let base = trimmed.split(['.', '@']).next().unwrap_or("").trim();
+    if base.is_empty() || base.eq_ignore_ascii_case("c") || base.eq_ignore_ascii_case("posix") {
+        return None;
+    }
+    Some(base.replace('_', "-"))
+}
+
+/// Build an `Accept-Language` list from the detected locale, seeding
+/// `navigator.languages` and the HTTP `Accept-Language` header. E.g.
+/// `"pt-BR"` -> `"pt-BR,pt,en-US,en"`: the full tag, its language-only form,
+/// then English fallbacks, skipping duplicates.
+fn build_accept_language(locale: &str) -> String {
+    let mut parts: Vec<String> = vec![locale.to_string()];
+    let mut push_unique = |tag: &str| {
+        if !parts.iter().any(|p| p.eq_ignore_ascii_case(tag)) {
+            parts.push(tag.to_string());
+        }
+    };
+    if let Some((lang, _region)) = locale.split_once('-') {
+        push_unique(lang);
+    }
+    push_unique("en-US");
+    push_unique("en");
+    parts.join(",")
+}
+
+/// Resolve `locale` against the shipped CEF `locales/*.pak` stems so tags like
+/// `fr-FR` map to `fr` when CEF ships `fr.pak` rather than `fr-FR.pak`.
+fn resolve_cef_locale(locale: &str, locales_dir: Option<&std::path::Path>) -> String {
+    let Some(dir) = locales_dir else {
+        return locale.to_string();
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return locale.to_string();
+    };
+    let available: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("pak") {
+                return None;
+            }
+            path.file_stem().and_then(|s| s.to_str()).map(str::to_owned)
+        })
+        .collect();
+    if available.is_empty() {
+        return locale.to_string();
+    }
+    resolve_cef_locale_from_paks(locale, &available)
+}
+
+fn resolve_cef_locale_from_paks(locale: &str, available_paks: &[String]) -> String {
+    if let Some(exact) = available_paks
+        .iter()
+        .find(|pak| pak.eq_ignore_ascii_case(locale))
+    {
+        return exact.clone();
+    }
+    if let Some((lang, _)) = locale.split_once('-')
+        && let Some(primary) = available_paks
+            .iter()
+            .find(|pak| pak.eq_ignore_ascii_case(lang))
+    {
+        return primary.clone();
+    }
+    "en-US".to_string()
+}
+
 fn fill_paths(settings: &mut Settings, paths: jfn_platform_abi::CefPaths) {
     let set = |dst: &mut CefString, v: Option<std::path::PathBuf>| {
         if let Some(v) = v {
@@ -407,5 +495,42 @@ mod tests {
         let report = format_windows_cef_graphics_baseline(Some(&diag), true);
         assert!(report.contains("gpu_compositing=disabled (disable-gpu-compositing)"));
         assert!(report.contains("[cef-shared-import] status=disabled (disable-gpu-compositing)"));
+    }
+}
+
+#[cfg(test)]
+mod locale_tests {
+    use super::*;
+
+    #[test]
+    fn normalize_locale_handles_posix_and_underscores() {
+        assert_eq!(normalize_locale("fr_FR.UTF-8"), Some("fr-FR".to_string()));
+        assert_eq!(normalize_locale("de_DE@euro"), Some("de-DE".to_string()));
+        assert_eq!(normalize_locale("pt-BR"), Some("pt-BR".to_string()));
+        assert_eq!(normalize_locale("C"), None);
+        assert_eq!(normalize_locale("POSIX"), None);
+        assert_eq!(normalize_locale(""), None);
+    }
+
+    #[test]
+    fn build_accept_language_expands_region_and_deduplicates() {
+        assert_eq!(build_accept_language("fr-FR"), "fr-FR,fr,en-US,en");
+        assert_eq!(build_accept_language("pt-BR"), "pt-BR,pt,en-US,en");
+        assert_eq!(build_accept_language("en-US"), "en-US,en");
+        assert_eq!(build_accept_language("en-GB"), "en-GB,en,en-US");
+        assert_eq!(build_accept_language("ja"), "ja,en-US,en");
+    }
+
+    #[test]
+    fn resolve_cef_locale_matches_shipped_pak_stems() {
+        let paks: Vec<String> = ["en-US", "en-GB", "fr", "pt-BR", "zh-CN"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(resolve_cef_locale_from_paks("pt-BR", &paks), "pt-BR");
+        assert_eq!(resolve_cef_locale_from_paks("fr-FR", &paks), "fr");
+        assert_eq!(resolve_cef_locale_from_paks("fr-CA", &paks), "fr");
+        assert_eq!(resolve_cef_locale_from_paks("en-GB", &paks), "en-GB");
+        assert_eq!(resolve_cef_locale_from_paks("xx-YY", &paks), "en-US");
     }
 }
