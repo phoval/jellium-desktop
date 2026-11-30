@@ -549,6 +549,16 @@ pub trait Platform: Send + Sync {
     }
     fn set_always_on_top(&self, _on: bool) {}
 
+    /// Whether lightweight Picture-in-Picture mode is supported on this
+    /// platform (backends where mpv owns the top-level window).
+    fn picture_in_picture_supported(&self) -> bool {
+        false
+    }
+
+    /// Initiate an OS-native interactive window move (used to drag the
+    /// borderless PiP window). No-op on backends without native move support.
+    fn start_window_move(&self) {}
+
     /// The controls an app-drawn titlebar drives, or `None` where the OS or
     /// the window manager draws the app window's titlebar.
     fn titlebar_controls(&self) -> Option<&dyn TitlebarControls>;
@@ -767,6 +777,19 @@ pub fn set_decorations_listener(f: fn()) -> DecorationsSubscription {
 
 pub fn notify_decorations_changed() {
     DECORATIONS_LISTENERS.notify();
+}
+
+static PIP_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether lightweight Picture-in-Picture mode is currently active.
+pub fn pip_active() -> bool {
+    PIP_ACTIVE.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Publish the live Picture-in-Picture state so native input/window backends
+/// can enable borderless move and resize handles while PiP is active.
+pub fn set_pip_active(active: bool) {
+    PIP_ACTIVE.store(active, std::sync::atomic::Ordering::Release);
 }
 
 /// Backend lifecycle authority. Only PlatformRuntime can construct this token.

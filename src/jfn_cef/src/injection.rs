@@ -49,6 +49,8 @@ pub(crate) enum NativeFunction {
     ThemeColor,
     SetOsdVisible,
     ToggleFullscreen,
+    SetPictureInPicture,
+    StartWindowMove,
 }
 
 impl NativeFunction {
@@ -85,6 +87,8 @@ impl NativeFunction {
             "themeColor" => Self::ThemeColor,
             "setOsdVisible" => Self::SetOsdVisible,
             "toggleFullscreen" => Self::ToggleFullscreen,
+            "setPictureInPicture" => Self::SetPictureInPicture,
+            "startWindowMove" => Self::StartWindowMove,
             _ => return None,
         })
     }
@@ -122,6 +126,8 @@ impl NativeFunction {
             Self::ThemeColor => "themeColor",
             Self::SetOsdVisible => "setOsdVisible",
             Self::ToggleFullscreen => "toggleFullscreen",
+            Self::SetPictureInPicture => "setPictureInPicture",
+            Self::StartWindowMove => "startWindowMove",
         }
     }
 }
@@ -392,10 +398,16 @@ pub(crate) fn build_web(shared_textures_enabled: bool) -> ExtraInfo {
     {
         extra_info.device_profile_json = Some(json.clone());
     }
-    if let Some(p) = jfn_platform_abi::try_lease()
-        && p.window_decorations_supported()
-    {
-        extra_info.window_decoration_options = p.window_decoration_options().iter().collect();
+    if let Some(p) = jfn_platform_abi::try_lease() {
+        if p.window_decorations_supported() {
+            extra_info.window_decoration_options = p.window_decoration_options().iter().collect();
+        }
+        if p.picture_in_picture_supported() {
+            extra_info
+                .functions
+                .push(NativeFunction::SetPictureInPicture);
+            extra_info.functions.push(NativeFunction::StartWindowMove);
+        }
     }
     extra_info.scripts.extend(
         jfn_platform_abi::menu_scripts(MenuKind::Dropdown)

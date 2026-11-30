@@ -9,21 +9,25 @@ const TOGGLE_FULLSCREEN: i32 = 26_500;
 const CLIENT_SETTINGS: i32 = TOGGLE_FULLSCREEN + 1;
 const EXIT: i32 = TOGGLE_FULLSCREEN + 2;
 const TOGGLE_ALWAYS_ON_TOP: i32 = TOGGLE_FULLSCREEN + 3;
+const TOGGLE_PIP: i32 = TOGGLE_FULLSCREEN + 4;
 
 fn always_on_top_supported() -> bool {
     jfn_platform_abi::try_lease().is_some_and(|platform| platform.always_on_top_supported())
 }
 
-fn items(restricted: bool, always_on_top: bool) -> Vec<MenuItem> {
+fn items(restricted: bool, always_on_top: bool, pip: bool) -> Vec<MenuItem> {
     [
         (TOGGLE_FULLSCREEN, "Toggle Fullscreen"),
+        (TOGGLE_PIP, "Toggle Picture-in-Picture"),
         (TOGGLE_ALWAYS_ON_TOP, "Toggle Always on Top"),
         (CLIENT_SETTINGS, "Settings"),
         (EXIT, "Exit"),
     ]
     .into_iter()
     .filter(|(id, _)| {
-        (!restricted || *id != CLIENT_SETTINGS) && (always_on_top || *id != TOGGLE_ALWAYS_ON_TOP)
+        (!restricted || *id != CLIENT_SETTINGS)
+            && (always_on_top || *id != TOGGLE_ALWAYS_ON_TOP)
+            && (pip || *id != TOGGLE_PIP)
     })
     .map(|(id, label)| MenuItem {
         id,
@@ -41,6 +45,7 @@ fn dispatch(id: i32) -> bool {
                 platform.toggle_fullscreen();
             }
         }
+        TOGGLE_PIP => crate::pip::toggle(),
         TOGGLE_ALWAYS_ON_TOP => {
             let next = !jfn_config::always_on_top();
             jfn_config::set_always_on_top(next);
@@ -68,7 +73,11 @@ fn open_host(
         return Ok(());
     };
     host.open(MenuRequest {
-        items: items(restricted, platform.always_on_top_supported()),
+        items: items(
+            restricted,
+            platform.always_on_top_supported(),
+            crate::pip::is_supported(),
+        ),
         anchor,
         basis,
         width: 0,
@@ -87,7 +96,7 @@ pub(crate) fn shell_actions() -> crate::shell::ApplicationActions {
 }
 pub(crate) fn cef_menu() -> jfn_cef::ApplicationMenu {
     jfn_cef::ApplicationMenu {
-        items: items(false, always_on_top_supported()),
+        items: items(false, always_on_top_supported(), crate::pip::is_supported()),
         on_selected: std::sync::Arc::new(dispatch),
     }
 }
@@ -98,26 +107,27 @@ mod tests {
     #[test]
     fn restricted_menu_keeps_fullscreen_and_exit_but_omits_settings() {
         assert_eq!(
-            items(false, true)
+            items(false, true, true)
                 .iter()
                 .map(|item| item.id)
                 .collect::<Vec<_>>(),
             [
                 TOGGLE_FULLSCREEN,
+                TOGGLE_PIP,
                 TOGGLE_ALWAYS_ON_TOP,
                 CLIENT_SETTINGS,
                 EXIT
             ]
         );
         assert_eq!(
-            items(false, false)
+            items(false, false, false)
                 .iter()
                 .map(|item| item.id)
                 .collect::<Vec<_>>(),
             [TOGGLE_FULLSCREEN, CLIENT_SETTINGS, EXIT]
         );
         assert_eq!(
-            items(true, true)
+            items(true, true, false)
                 .iter()
                 .map(|item| item.id)
                 .collect::<Vec<_>>(),

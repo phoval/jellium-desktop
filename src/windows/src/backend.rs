@@ -363,6 +363,14 @@ impl Platform for WindowsPlatform {
         jfn_mpv::api::jfn_mpv_set_ontop(on);
     }
 
+    fn picture_in_picture_supported(&self) -> bool {
+        true
+    }
+
+    fn start_window_move(&self) {
+        crate::platform::win_start_window_move();
+    }
+
     // mpv's own WndProc settles the size; nothing here gates a frame
     fn resize_gate(&self) -> Option<&dyn jfn_platform_abi::ResizeGate> {
         None

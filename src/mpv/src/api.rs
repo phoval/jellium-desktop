@@ -613,6 +613,9 @@ pub fn jfn_mpv_set_fullscreen(v: bool) {
 pub fn jfn_mpv_set_ontop(v: bool) {
     unsafe { set_flag(c"ontop", v) };
 }
+pub fn jfn_mpv_set_border(v: bool) {
+    unsafe { set_flag(c"border", v) };
+}
 pub fn jfn_mpv_toggle_fullscreen() {
     cmd(&[c"cycle", c"fullscreen"]);
 }
@@ -630,6 +633,11 @@ pub unsafe fn jfn_mpv_set_geometry(g: *const c_char) {
         return;
     };
     unsafe { set_str(c"geometry", g) };
+}
+pub fn jfn_mpv_set_geometry_str(g: &str) {
+    if let Ok(c) = CString::new(g) {
+        unsafe { set_str(c"geometry", &c) };
+    }
 }
 
 /// Reply id carried by the [`crate::Event::GetPropertyReply`] answering

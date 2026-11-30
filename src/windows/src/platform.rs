@@ -17,9 +17,10 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::WindowsAndMessaging::{
     CWPRETSTRUCT, CallNextHookEx, GWL_STYLE, GetWindowLongPtrW, GetWindowThreadProcessId, HHOOK,
-    IsZoomed, SIZE_MINIMIZED, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    SetWindowsHookExW, SystemParametersInfoW, UnhookWindowsHookEx, WH_CALLWNDPROCRET, WM_CLOSE,
-    WM_DPICHANGED, WM_MOVE, WM_SIZE, WM_STYLECHANGED, WS_CAPTION, WS_THICKFRAME,
+    HTCAPTION, IsZoomed, PostMessageW, SC_MOVE, SC_SIZE, SIZE_MINIMIZED, SPI_GETWORKAREA,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowsHookExW, SystemParametersInfoW,
+    UnhookWindowsHookEx, WH_CALLWNDPROCRET, WM_CANCELMODE, WM_CLOSE, WM_DPICHANGED, WM_MOVE,
+    WM_SIZE, WM_STYLECHANGED, WM_SYSCOMMAND, WS_CAPTION, WS_THICKFRAME,
 };
 
 use jfn_mpv::api::{
@@ -157,6 +158,48 @@ pub(crate) fn win_toggle_fullscreen() {
     if should_restore_maximized {
         jfn_mpv_set_window_maximized(true);
     }
+}
+
+/// Start an OS-native interactive move on mpv's top-level window while PiP is
+/// active. Posts `WM_CANCELMODE` to the input child first so any active capture
+/// on the input thread is released cleanly before Windows enters the move loop.
+pub(crate) fn win_start_window_move() {
+    if !jfn_platform_abi::pip_active() || win_is_fullscreen() {
+        return;
+    }
+    let Some(hwnd) = win_hwnd() else {
+        return;
+    };
+    if let Some(input) = crate::input::input_hwnd() {
+        let _ = unsafe { PostMessageW(Some(input), WM_CANCELMODE, WPARAM(0), LPARAM(0)) };
+    }
+    let _ = unsafe {
+        PostMessageW(
+            Some(hwnd),
+            WM_SYSCOMMAND,
+            WPARAM((SC_MOVE | HTCAPTION) as usize),
+            LPARAM(0),
+        )
+    };
+}
+
+/// Start an OS-native interactive border resize (`WMSZ_*`) on mpv's top-level
+/// window while PiP is active.
+pub(crate) fn win_start_window_resize(wmsz_edge: u32) {
+    if !jfn_platform_abi::pip_active() || win_is_fullscreen() {
+        return;
+    }
+    let Some(hwnd) = win_hwnd() else {
+        return;
+    };
+    let _ = unsafe {
+        PostMessageW(
+            Some(hwnd),
+            WM_SYSCOMMAND,
+            WPARAM((SC_SIZE + wmsz_edge) as usize),
+            LPARAM(0),
+        )
+    };
 }
 
 unsafe extern "system" fn mpv_wndproc_hook(n_code: c_int, wp: WPARAM, lp: LPARAM) -> LRESULT {

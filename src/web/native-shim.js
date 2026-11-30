@@ -1,8 +1,9 @@
 (function() {
     console.debug('[Media] Installing native shim...');
 
-    // Fullscreen state tracking via HTML5 Fullscreen API
+    // Fullscreen & Picture-in-Picture state tracking
     window._isFullscreen = false;
+    window._isPictureInPicture = false;
 
     document.addEventListener('fullscreenchange', () => {
         const fullscreen = !!document.fullscreenElement;
@@ -440,6 +441,32 @@
             player.events.trigger(player, 'fullscreenchange');
         }
     };
+    window._nativePictureInPictureChanged = function(active) {
+        window._isPictureInPicture = !!active;
+        const player = window._mpvVideoPlayerInstance;
+        if (player && player.events) {
+            player.events.trigger(player, 'pictureinpicturechange');
+        }
+    };
+
+    // Dragging the empty video area while in borderless PiP initiates an
+    // OS-native window move; interactive controls and OSD bars stay clickable.
+    const PIP_NON_DRAG_SELECTOR = [
+        'button', 'a', 'input', 'select', 'textarea', 'label',
+        '[role="button"]', '[role="slider"]', '.mdl-slider',
+        '.videoOsdBottom', '.skinHeader', '.dialog', '.actionSheet',
+        '.focuscontainer-dialog'
+    ].join(',');
+    document.addEventListener('mousedown', (e) => {
+        if (!window._isPictureInPicture || e.button !== 0 || !window.jmpNative?.startWindowMove) {
+            return;
+        }
+        if (typeof e.target?.closest === 'function' && e.target.closest(PIP_NON_DRAG_SELECTOR)) {
+            return;
+        }
+        e.preventDefault();
+        window.jmpNative.startWindowMove();
+    });
     window._nativeUpdatePosition = function(ms) {
         playerState.position = ms;
         window.api.player.positionUpdate(ms);

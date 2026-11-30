@@ -35,10 +35,18 @@ pub struct ReleaseInfo {
 
 #[derive(Clone, Debug)]
 pub enum WebEvent {
-    ProbeFinished { cycle: u64, base: Option<String> },
+    ProbeFinished {
+        cycle: u64,
+        base: Option<String>,
+    },
     NavigationFailed(Navigation),
     FramePresented(NavigationPresented),
     UpdateCheckFinished(Option<ReleaseInfo>),
+    TogglePip,
+    SetPip {
+        enabled: bool,
+        aspect_ratio: Option<f64>,
+    },
 }
 /// Called from CEF callbacks; handlers should enqueue work and return promptly.
 pub type WebEventHandler = std::sync::Arc<dyn Fn(WebEvent) + Send + Sync>;

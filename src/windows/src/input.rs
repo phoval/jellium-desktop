@@ -21,7 +21,8 @@ use windows::Win32::System::SystemServices::{
 };
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::HiDpi::{
-    GetAwarenessFromDpiAwarenessContext, GetThreadDpiAwarenessContext,
+    GetAwarenessFromDpiAwarenessContext, GetDpiForWindow, GetSystemMetricsForDpi,
+    GetThreadDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetKeyState, MAPVK_VK_TO_CHAR, MapVirtualKeyW, ReleaseCapture, SetCapture,
@@ -37,15 +38,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GWLP_USERDATA, GetAncestor, GetClientRect, GetCursorPos, GetForegroundWindow, GetMessageW,
     GetWindowLongPtrW, GetWindowThreadProcessId, HCURSOR, HICON, HMENU, HTCLIENT, IDC_APPSTARTING,
     IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_HELP, IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW,
-    IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDC_WAIT, KF_EXTENDED, LoadCursorW, MSG, PostMessageW,
-    PostThreadMessageW, RegisterClassExW, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOZORDER, SetCursor, SetWindowLongPtrW, SetWindowPos, TranslateMessage, UnregisterClassW,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APPCOMMAND, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR,
-    WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCCREATE, WM_NCDESTROY, WM_QUIT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_SETFOCUS, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN,
-    WM_XBUTTONUP, WNDCLASSEXW, WS_CHILD, WS_VISIBLE, XBUTTON2,
+    IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDC_WAIT, IsZoomed, KF_EXTENDED, LoadCursorW, MSG,
+    PostMessageW, PostThreadMessageW, RegisterClassExW, SET_WINDOW_POS_FLAGS, SM_CXPADDEDBORDER,
+    SM_CXSIZEFRAME, SM_CYSIZEFRAME, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetCursor,
+    SetWindowLongPtrW, SetWindowPos, TranslateMessage, UnregisterClassW, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_APPCOMMAND, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_KEYDOWN, WM_KEYUP,
+    WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN,
+    WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_QUIT,
+    WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SYSCHAR,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT,
+    WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WNDCLASSEXW,
+    WS_CHILD, WS_VISIBLE, XBUTTON2,
 };
 use windows::core::{PCWSTR, w};
 
@@ -388,9 +391,83 @@ const PROCESSED: LRESULT = LRESULT(0);
 const PROCESSED_TRUE: LRESULT = LRESULT(1);
 const NO_USER_DATA: isize = 0;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ResizeEdge {
+    wmsz: u32,
+    cursor: PCWSTR,
+}
+
+fn borderless_resize_edge_for_rect(
+    client_w: i32,
+    client_h: i32,
+    pt: PhysicalPoint,
+    frame_x: i32,
+    frame_y: i32,
+) -> Option<ResizeEdge> {
+    if frame_x <= 0 || frame_y <= 0 || client_w <= frame_x * 2 || client_h <= frame_y * 2 {
+        return None;
+    }
+    let left = pt.x < frame_x;
+    let right = pt.x >= client_w - frame_x;
+    let top = pt.y < frame_y;
+    let bottom = pt.y >= client_h - frame_y;
+    let (wmsz, cursor) = match (left, right, top, bottom) {
+        (true, _, true, _) => (WMSZ_TOPLEFT, IDC_SIZENWSE),
+        (_, true, true, _) => (WMSZ_TOPRIGHT, IDC_SIZENESW),
+        (true, _, _, true) => (WMSZ_BOTTOMLEFT, IDC_SIZENESW),
+        (_, true, _, true) => (WMSZ_BOTTOMRIGHT, IDC_SIZENWSE),
+        (true, _, _, _) => (WMSZ_LEFT, IDC_SIZEWE),
+        (_, true, _, _) => (WMSZ_RIGHT, IDC_SIZEWE),
+        (_, _, true, _) => (WMSZ_TOP, IDC_SIZENS),
+        (_, _, _, true) => (WMSZ_BOTTOM, IDC_SIZENS),
+        _ => return None,
+    };
+    Some(ResizeEdge { wmsz, cursor })
+}
+
+/// Active resize border for the borderless PiP window using OS-reported frame
+/// metrics (`SM_CXSIZEFRAME` / `SM_CYSIZEFRAME` + `SM_CXPADDEDBORDER`).
+fn borderless_resize_edge(hwnd: HWND, pt: PhysicalPoint) -> Option<ResizeEdge> {
+    if !jfn_platform_abi::pip_active() || crate::platform::win_is_fullscreen() {
+        return None;
+    }
+    let toplevel = crate::platform::win_hwnd()?;
+    if unsafe { IsZoomed(toplevel) }.as_bool() {
+        return None;
+    }
+    let mut rect = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut rect) }.ok()?;
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    if dpi == 0 {
+        return None;
+    }
+    let pad = unsafe { GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) };
+    let frame_x = unsafe { GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) } + pad;
+    let frame_y = unsafe { GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) } + pad;
+    borderless_resize_edge_for_rect(
+        rect.right - rect.left,
+        rect.bottom - rect.top,
+        pt,
+        frame_x,
+        frame_y,
+    )
+}
+
 unsafe extern "system" fn input_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_SETCURSOR if u32::from(loword_u32(lp.0 as u32)) == HTCLIENT => {
+            if jfn_platform_abi::pip_active() {
+                let mut pt = POINT::default();
+                if unsafe { GetCursorPos(&mut pt) }.is_ok()
+                    && unsafe { ScreenToClient(hwnd, &mut pt) }.as_bool()
+                    && let Some(edge) =
+                        borderless_resize_edge(hwnd, PhysicalPoint { x: pt.x, y: pt.y })
+                    && let Ok(cur) = unsafe { LoadCursorW(None, edge.cursor) }
+                {
+                    unsafe { SetCursor(Some(cur)) };
+                    return PROCESSED_TRUE;
+                }
+            }
             let shape =
                 CursorShape::from_cef(STATE.lock().cursor_type).unwrap_or(CursorShape::Pointer);
             if shape == CursorShape::None {
@@ -484,6 +561,20 @@ unsafe extern "system" fn input_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
 
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP
         | WM_MBUTTONUP => {
+            if msg == WM_LBUTTONDOWN && jfn_platform_abi::pip_active() {
+                let physical = PhysicalPoint {
+                    x: get_x_lparam(lp),
+                    y: get_y_lparam(lp),
+                };
+                if let Some(edge) = borderless_resize_edge(hwnd, physical) {
+                    crate::platform::win_start_window_resize(edge.wmsz);
+                    return PROCESSED;
+                }
+                if is_key_down(VK_MENU.0) {
+                    crate::platform::win_start_window_move();
+                    return PROCESSED;
+                }
+            }
             let down = is_button_down(msg);
             {
                 let mut state = STATE.lock();
@@ -957,5 +1048,25 @@ mod tests {
         }
         unsafe { UnregisterClassW(class, Some(instance.into())) }?;
         Ok(())
+    }
+
+    #[test]
+    fn borderless_resize_hit_tests_edges_corners_and_interior() {
+        let edge = |x, y| {
+            borderless_resize_edge_for_rect(400, 225, PhysicalPoint { x, y }, 8, 8).map(|e| e.wmsz)
+        };
+        assert_eq!(edge(0, 0), Some(WMSZ_TOPLEFT));
+        assert_eq!(edge(399, 0), Some(WMSZ_TOPRIGHT));
+        assert_eq!(edge(0, 224), Some(WMSZ_BOTTOMLEFT));
+        assert_eq!(edge(399, 224), Some(WMSZ_BOTTOMRIGHT));
+        assert_eq!(edge(200, 2), Some(WMSZ_TOP));
+        assert_eq!(edge(200, 220), Some(WMSZ_BOTTOM));
+        assert_eq!(edge(3, 100), Some(WMSZ_LEFT));
+        assert_eq!(edge(395, 100), Some(WMSZ_RIGHT));
+        assert_eq!(edge(200, 112), None);
+        assert_eq!(
+            borderless_resize_edge_for_rect(16, 16, PhysicalPoint { x: 0, y: 0 }, 8, 8),
+            None
+        );
     }
 }

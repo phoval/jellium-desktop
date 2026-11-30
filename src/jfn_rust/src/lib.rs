@@ -2,6 +2,7 @@ pub mod app;
 mod app_menu;
 mod cli;
 pub mod manager;
+pub(crate) mod pip;
 mod platform_install;
 pub mod shell;
 mod window_geometry;

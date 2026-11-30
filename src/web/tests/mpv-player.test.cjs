@@ -110,3 +110,62 @@ test('external subtitles are deduplicated instead of re-added to mpv (issue #390
     assert.deepEqual(calls.addSubtitleStream, ['https://jf/sub-fr.srt']);
     assert.deepEqual(calls.setSubtitleStream, [3, 0, 4, 3]);
 });
+
+test('Picture-in-Picture feature, aspect ratio, toggle, and dialog cleanup', () => {
+    const { player } = createHarness(1);
+    assert.equal(player.supports('PictureInPicture'), false);
+
+    // Enable native PiP binding on a fresh harness
+    const pipCalls = [];
+    const ctx = vm.createContext({
+        console: { debug() {}, log() {}, warn() {}, error() {} },
+        document: {
+            getElementById() { return null; },
+            querySelector() { return null; },
+            createElement() { return { style: {} }; },
+            head: { appendChild() {} },
+            body: { classList: { remove() {}, add() {} } },
+        },
+        window: null,
+    });
+    ctx.window = ctx;
+    ctx.window.jmpNative = {
+        setPictureInPicture(enabled, ratio) { pipCalls.push({ enabled, ratio }); },
+        playerOsdActive() {},
+    };
+    ctx.window.api = {
+        player: {
+            setVolume() {},
+            setMuted() {},
+            stop() {},
+            setVideoRectangle() {},
+        },
+    };
+    vm.runInContext(baseSource, ctx);
+    vm.runInContext(videoSource, ctx);
+    const pipPlayer = new ctx.window._mpvVideoPlayer({
+        events: { trigger() {} },
+        appHost: {},
+        appSettings: { get() { return 1; }, set() {} },
+        loading: { show() {}, hide() {} },
+        appRouter: { showVideoOsd() {} },
+        globalize: { translate: (s) => s },
+        dashboard: {},
+        playbackManager: {},
+    });
+
+    assert.equal(pipPlayer.supports('PictureInPicture'), true);
+    pipPlayer._currentPlayOptions = {
+        mediaSource: { MediaStreams: [{ Type: 'Video', AspectRatio: '21:9', Width: 3840, Height: 1600 }] },
+    };
+    pipPlayer.togglePictureInPicture();
+    assert.deepEqual(pipCalls, [{ enabled: true, ratio: 21 / 9 }]);
+
+    // Fallback to Width / Height when AspectRatio is absent
+    pipPlayer._currentPlayOptions = {
+        mediaSource: { MediaStreams: [{ Type: 'Video', Width: 1080, Height: 1920 }] },
+    };
+    ctx.window._isPictureInPicture = true;
+    pipPlayer.removeMediaDialog();
+    assert.deepEqual(pipCalls[1], { enabled: false, ratio: 1080 / 1920 });
+});

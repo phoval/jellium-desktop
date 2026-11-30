@@ -55,7 +55,15 @@ pub(crate) fn install(client: &Arc<Inner>, application_menu: crate::ApplicationM
         jfn_input::web_became_live();
     })));
 
-    client.set_message_handler(Some(Box::new(handle_message)));
+    // Hold a Weak reference so `Inner -> message_handler -> Inner` does not
+    // form a strong reference cycle that prevents `Inner` (and its RAII
+    // browser-owner release channel) from dropping after `OnBeforeClose`.
+    let client_for_msg = Arc::downgrade(client);
+    client.set_message_handler(Some(Box::new(move |msg| {
+        client_for_msg
+            .upgrade()
+            .is_some_and(|client| handle_message(&client, msg))
+    })));
 
     client.set_context_menu_builder(Some(crate::app_menu::build_closure(application_menu.items)));
     client.set_context_menu_dispatcher(Some(crate::app_menu::dispatch_closure(
@@ -213,7 +221,7 @@ fn with_args(args: Option<&ListValue>, f: impl FnOnce(&ListValue)) -> bool {
     true
 }
 
-fn handle_message(message: BrowserMessage) -> bool {
+fn handle_message(client: &Inner, message: BrowserMessage) -> bool {
     let args = message.args();
 
     if message.name() == "openClientSettings" {
@@ -306,6 +314,21 @@ fn handle_message(message: BrowserMessage) -> bool {
         "toggleFullscreen" => {
             if let Some(platform) = jfn_platform_abi::try_lease() {
                 platform.toggle_fullscreen();
+            }
+            true
+        }
+        "setPictureInPicture" => with_args(args, |a| {
+            let enabled = a.bool(0) != 0;
+            let raw_ratio = if a.size() > 1 { a.double(1) } else { 0.0 };
+            let aspect_ratio = (raw_ratio.is_finite() && raw_ratio > 0.0).then_some(raw_ratio);
+            client.report_web_event(crate::WebEvent::SetPip {
+                enabled,
+                aspect_ratio,
+            });
+        }),
+        "startWindowMove" => {
+            if let Some(platform) = jfn_platform_abi::try_lease() {
+                platform.start_window_move();
             }
             true
         }

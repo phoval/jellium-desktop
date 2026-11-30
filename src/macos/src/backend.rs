@@ -653,6 +653,10 @@ impl Platform for MacosPlatform {
         jfn_mpv::api::jfn_mpv_set_ontop(on);
     }
 
+    fn picture_in_picture_supported(&self) -> bool {
+        true
+    }
+
     fn resize_gate(&self) -> Option<&dyn jfn_platform_abi::ResizeGate> {
         Some(&crate::compositor::MACOS_RESIZE_GATE)
     }

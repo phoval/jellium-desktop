@@ -850,6 +850,11 @@ impl Loop {
                         }
                     }
                     jfn_cef::WebEvent::UpdateCheckFinished(None) => {}
+                    jfn_cef::WebEvent::TogglePip => crate::pip::toggle(),
+                    jfn_cef::WebEvent::SetPip {
+                        enabled,
+                        aspect_ratio,
+                    } => crate::pip::set_enabled(enabled, aspect_ratio),
                 }
                 self.model.connection.flush_requests();
             }
