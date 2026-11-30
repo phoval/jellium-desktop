@@ -2,10 +2,17 @@ name: build-macos
 
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_version:
+        description: Semantic version stamped into Cargo.toml for release builds
+        required: false
+        type: string
+        default: ''
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: build-macos-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_call' }}
 
 jobs:
   build:
@@ -24,6 +31,11 @@ jobs:
         uses: actions/checkout@v7
         with:
           submodules: recursive
+
+      - uses: ./.github/actions/set-release-version
+        if: inputs.release_version != ''
+        with:
+          version: ${{ inputs.release_version }}
 
       - name: Determine version
         id: version
@@ -69,7 +81,7 @@ jobs:
 
       - uses: ./.github/actions/setup-cef
         with:
-          platform: ${{ github.workflow }}-${{ matrix.arch }}
+          platform: build-macos-${{ matrix.arch }}
 
       - name: Build app bundle
         run: |
