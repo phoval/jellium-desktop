@@ -59,6 +59,10 @@ impl WindowGeometryController {
     /// Read live state and write it back to config. Called at teardown before
     /// any thread-join that could hang.
     pub fn persist(&self) -> Result<(), WindowStateError> {
+        if let Some(saved) = crate::pip::saved_geometry() {
+            jfn_config::set_window_geometry(saved);
+            return Ok(());
+        }
         let was_max_before_fs =
             jfn_playback::browser_sink::jfn_playback_was_maximized_before_fullscreen();
         if let Some(g) = geometry_to_persist(

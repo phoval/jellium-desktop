@@ -39,6 +39,7 @@ pub enum WebEvent {
     NavigationFailed(Navigation),
     FramePresented(NavigationPresented),
     UpdateCheckFinished(Option<ReleaseInfo>),
+    TogglePip,
 }
 /// Called from CEF callbacks; handlers should enqueue work and return promptly.
 pub type WebEventHandler = std::sync::Arc<dyn Fn(WebEvent) + Send + Sync>;

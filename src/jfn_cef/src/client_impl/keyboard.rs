@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use crate::client::Inner;
 use crate::client_impl::os_ffi::OsKeyEvent;
-use jfn_platform_abi::event_flags::{EVENTFLAG_ALT_DOWN, EVENTFLAG_CONTROL_DOWN};
+use jfn_platform_abi::event_flags::{
+    EVENTFLAG_ALT_DOWN, EVENTFLAG_CONTROL_DOWN, EVENTFLAG_SHIFT_DOWN,
+};
 
 // Windows VK codes carried by CefKeyEvent.windows_key_code.
 const VK_OEM_PLUS: i32 = 0xBB;
@@ -57,6 +59,16 @@ fn zoom_shortcut(e: &KeyEvent) -> Option<ZoomCommand> {
     }
 }
 
+fn is_pip_shortcut(e: &KeyEvent) -> bool {
+    let kt: sys::cef_key_event_type_t = e.type_.into();
+    if kt != sys::cef_key_event_type_t::KEYEVENT_RAWKEYDOWN {
+        return false;
+    }
+    has_action_modifier(e.modifiers)
+        && (e.modifiers & EVENTFLAG_SHIFT_DOWN) != 0
+        && e.windows_key_code == b'P' as i32
+}
+
 wrap_keyboard_handler! {
     pub struct JfnKeyboardHandlerBuilder {
         inner: Arc<Inner>,
@@ -73,6 +85,10 @@ wrap_keyboard_handler! {
             let Some(e) = event else { return 0 };
             if is_paste_shortcut(e) {
                 return if self.inner.try_paste() { 1 } else { 0 };
+            }
+            if is_pip_shortcut(e) {
+                self.inner.report_web_event(crate::WebEvent::TogglePip);
+                return 1;
             }
             if let Some(cmd) = zoom_shortcut(e) {
                 let Some(b) = browser else {
@@ -147,5 +163,26 @@ mod tests {
             )),
             None
         );
+    }
+
+    #[test]
+    fn pip_shortcut_requires_ctrl_shift_p_without_alt() {
+        let ctrl = EVENTFLAG_CONTROL_DOWN;
+        let shift = EVENTFLAG_SHIFT_DOWN;
+        assert!(is_pip_shortcut(&raw_keydown(
+            b'P' as i32,
+            b'P' as u16,
+            ctrl | shift
+        )));
+        assert!(!is_pip_shortcut(&raw_keydown(
+            b'P' as i32,
+            b'p' as u16,
+            ctrl
+        )));
+        assert!(!is_pip_shortcut(&raw_keydown(
+            b'P' as i32,
+            b'P' as u16,
+            ctrl | shift | EVENTFLAG_ALT_DOWN
+        )));
     }
 }

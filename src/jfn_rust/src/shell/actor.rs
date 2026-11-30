@@ -850,6 +850,7 @@ impl Loop {
                         }
                     }
                     jfn_cef::WebEvent::UpdateCheckFinished(None) => {}
+                    jfn_cef::WebEvent::TogglePip => crate::pip::toggle(),
                 }
                 self.model.connection.flush_requests();
             }
