@@ -38,6 +38,18 @@ impl Inner {
             return Ok(());
         }
         let pending = self.take_pending_menu_callback();
+        // On OSR backends where CEF cannot read the OS clipboard directly
+        // (e.g. Windows/Wayland), intercept context-menu Paste the same way
+        // Ctrl+V is intercepted in keyboard.rs.
+        if (id == MenuId::PASTE.get_raw() as c_int
+            || id == MenuId::PASTE_MATCH_STYLE.get_raw() as c_int)
+            && self.try_paste()
+        {
+            if let Some(cb) = pending {
+                cb.cancel();
+            }
+            return Ok(());
+        }
         // Ids below USER_FIRST are CEF built-in commands; only cont() executes them.
         if id >= 0 && id < MenuId::USER_FIRST.get_raw() as c_int {
             if let Some(cb) = pending {
