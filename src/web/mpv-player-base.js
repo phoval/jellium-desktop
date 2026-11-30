@@ -185,20 +185,22 @@
             return this.appSettings.get('volume') || 1;
         }
 
-        // Volume
+        // Volume (Jellyfin's /Sessions/Playing/Progress expects integer VolumeLevel 0..100;
+        // multiplying appSettings' 0..1 float by 100 can produce e.g. 56.00000000000001).
         setVolume(val, save = true) {
             val = Number(val);
-            if (!isNaN(val)) {
-                this._volume = val;
+            if (Number.isFinite(val)) {
+                const rounded = Math.max(0, Math.min(100, Math.round(val)));
+                this._volume = rounded;
                 if (save) {
-                    this.appSettings.set('volume', (val || 100) / 100);
+                    this.appSettings.set('volume', (rounded || 100) / 100);
                     this.events.trigger(this, 'volumechange');
                 }
-                window.api.player.setVolume(val);
+                window.api.player.setVolume(rounded);
             }
         }
 
-        getVolume() { return this._volume; }
+        getVolume() { return Math.round(this._volume); }
         volumeUp() { this.setVolume(Math.min(this._volume + 2, 100)); }
         volumeDown() { this.setVolume(Math.max(this._volume - 2, 0)); }
 
