@@ -573,6 +573,13 @@ pub trait Platform: Send + Sync {
     /// or for its own default display when `at` is `None`.
     fn display_scale(&self, at: Option<WindowPos>) -> Scale;
 
+    /// The display scale for a saved [`WindowPlacement`] (carrying both screen
+    /// identity and position). Backends without per-screen DPI lookup fall back
+    /// to [`Self::display_scale`] on the position alone.
+    fn placement_display_scale(&self, placement: Option<&WindowPlacement>) -> Scale {
+        self.display_scale(placement.map(WindowPlacement::position))
+    }
+
     fn window_position(&self) -> Result<Option<WindowPlacement>, WindowStateError>;
 
     /// Who creates the app window, and the live geometry authority for it.

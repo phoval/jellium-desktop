@@ -389,6 +389,13 @@ impl Platform for WindowsPlatform {
         crate::scale::display_scale(at)
     }
 
+    fn placement_display_scale(
+        &self,
+        placement: Option<&WindowPlacement>,
+    ) -> jfn_platform_abi::Scale {
+        crate::scale::placement_display_scale(placement)
+    }
+
     // mpv creates the HWND; the Win32 sample of it is its live geometry
     fn window_owner(&self) -> jfn_platform_abi::WindowOwner<'_> {
         jfn_platform_abi::WindowOwner::Mpv(&crate::window::WIN_WINDOW_SOURCE)

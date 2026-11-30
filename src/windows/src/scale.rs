@@ -3,11 +3,11 @@
 
 use std::num::NonZeroU64;
 
-#[cfg(target_os = "windows")]
-use jfn_platform_abi::WindowPos;
 use jfn_platform_abi::{
     ExtentError, LogicalPoint, PhysicalPoint, PhysicalSize, Scale, WindowExtent, WindowStateError,
 };
+#[cfg(target_os = "windows")]
+use jfn_platform_abi::{WindowPlacement, WindowPos};
 
 /// The DPI every Windows scale is expressed against.
 pub const BASE_DPI: NonZeroU64 = match NonZeroU64::new(96) {
@@ -36,17 +36,44 @@ pub fn report_dpi(source: &str, dpi: u32) -> Scale {
     reported
 }
 
-/// The scale Windows reports for `at`.
-///
-/// The system DPI is per-process, not per-display, so every position names
-/// the same scale.
+/// Effective DPI scale for `monitor`, falling back to `None` if Win32 rejects it.
+#[cfg(target_os = "windows")]
+fn scale_for_monitor(monitor: windows::Win32::Graphics::Gdi::HMONITOR) -> Option<Scale> {
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    let mut dpi_x: u32 = 0;
+    let mut dpi_y: u32 = 0;
+    unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }.ok()?;
+    scale_from_dpi(dpi_x)
+}
+
+/// The scale Windows reports for the monitor containing `at`, falling back to
+/// `GetDpiForSystem()` when `at` is absent or the monitor query fails.
 #[cfg(target_os = "windows")]
 pub fn display_scale(at: Option<WindowPos>) -> Scale {
-    tracing::trace!(
-        target: "platform",
-        "the Windows system DPI is per-process, so {at:?} names the scale Windows reports"
-    );
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+    if let Some(pos) = at {
+        let monitor =
+            unsafe { MonitorFromPoint(POINT { x: pos.x, y: pos.y }, MONITOR_DEFAULTTONEAREST) };
+        if let Some(scale) = scale_for_monitor(monitor) {
+            return scale;
+        }
+    }
     crate::platform::win_display_scale()
+}
+
+/// The scale Windows reports for a saved [`WindowPlacement`]: resolves the
+/// named monitor directly under `PerMonitorV2` (where saved positions are
+/// relative to that monitor's work area), falling back to [`display_scale`].
+#[cfg(target_os = "windows")]
+pub fn placement_display_scale(placement: Option<&WindowPlacement>) -> Scale {
+    if let Some(screen) = placement.and_then(WindowPlacement::screen)
+        && let Some(monitor) = crate::monitor::Monitor::find_handle(screen)
+        && let Some(scale) = scale_for_monitor(monitor)
+    {
+        return scale;
+    }
+    display_scale(placement.map(WindowPlacement::position))
 }
 
 /// The extent a client rect and a window DPI name.

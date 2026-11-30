@@ -19,8 +19,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CWPRETSTRUCT, CallNextHookEx, GWL_STYLE, GetWindowLongPtrW, GetWindowThreadProcessId, HHOOK,
     HTCAPTION, IsZoomed, PostMessageW, SC_MOVE, SC_SIZE, SIZE_MINIMIZED, SPI_GETWORKAREA,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowsHookExW, SystemParametersInfoW,
-    UnhookWindowsHookEx, WH_CALLWNDPROCRET, WM_CANCELMODE, WM_CLOSE, WM_DPICHANGED, WM_MOVE,
-    WM_SIZE, WM_STYLECHANGED, WM_SYSCOMMAND, WS_CAPTION, WS_THICKFRAME,
+    UnhookWindowsHookEx, WH_CALLWNDPROCRET, WM_CANCELMODE, WM_CLOSE, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_MOVE, WM_SIZE, WM_STYLECHANGED, WM_SYSCOMMAND, WS_CAPTION, WS_THICKFRAME,
 };
 
 use jfn_mpv::api::{
@@ -226,7 +226,13 @@ unsafe extern "system" fn mpv_wndproc_hook(n_code: c_int, wp: WPARAM, lp: LPARAM
                     published.map(|_| ())
                 }
                 WM_MOVE => crate::window::sample().map(|_| ()),
-                WM_DPICHANGED | WM_STYLECHANGED => crate::window::publish_deferred().map(|_| ()),
+                WM_DPICHANGED | WM_DISPLAYCHANGE | WM_STYLECHANGED => {
+                    let published = crate::window::publish_deferred();
+                    if let Ok(Some(client)) = published {
+                        jfn_input_windows_resize_to_parent(client.w, client.h);
+                    }
+                    published.map(|_| ())
+                }
                 WM_CLOSE => {
                     jfn_shutdown_initiate();
                     Ok(())
