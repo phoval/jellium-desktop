@@ -645,6 +645,14 @@ impl Platform for MacosPlatform {
         macos_toggle_fullscreen();
     }
 
+    fn always_on_top_supported(&self) -> bool {
+        true
+    }
+
+    fn set_always_on_top(&self, on: bool) {
+        jfn_mpv::api::jfn_mpv_set_ontop(on);
+    }
+
     fn resize_gate(&self) -> Option<&dyn jfn_platform_abi::ResizeGate> {
         Some(&crate::compositor::MACOS_RESIZE_GATE)
     }

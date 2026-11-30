@@ -165,6 +165,14 @@ impl Platform for X11Platform {
         crate::geometry::set_parent_fullscreen(!parent.fullscreen);
     }
 
+    fn always_on_top_supported(&self) -> bool {
+        true
+    }
+
+    fn set_always_on_top(&self, on: bool) {
+        crate::geometry::set_parent_always_on_top(on);
+    }
+
     fn scale(&self) -> Result<jfn_platform_abi::Scale, jfn_platform_abi::WindowStateError> {
         Ok(crate::scale::window_scale())
     }

@@ -74,6 +74,7 @@ pub struct Atoms {
     pub net_wm_state_skip_taskbar: u32,
     pub net_wm_state_skip_pager: u32,
     pub net_wm_state_fullscreen: u32,
+    pub net_wm_state_above: u32,
     pub net_wm_state_maximized_vert: u32,
     pub net_wm_state_maximized_horz: u32,
     pub wm_protocols: u32,

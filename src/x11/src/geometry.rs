@@ -74,8 +74,12 @@ pub fn request_resync() {
 /// App-side fullscreen setter: mirror the requested state onto the WM-managed
 /// top-level, then trigger a reconcile.
 pub fn set_parent_fullscreen(fs: bool) {
-    apply_toplevel_fullscreen(fs);
+    apply_toplevel_state(fs, |atoms| atoms.net_wm_state_fullscreen);
     request_resync();
+}
+
+pub fn set_parent_always_on_top(above: bool) {
+    apply_toplevel_state(above, |atoms| atoms.net_wm_state_above);
 }
 
 /// Paints `rgb` behind the app window and the video plane and clears both, so
@@ -103,7 +107,7 @@ pub fn set_theme_color(rgb: u32) {
     let _ = conn.flush();
 }
 
-fn apply_toplevel_fullscreen(fs: bool) {
+fn apply_toplevel_state(enabled: bool, atom: fn(&crate::x11_state::Atoms) -> u32) {
     let Some(conn) = crate::x11_state::x11rb_conn() else {
         return;
     };
@@ -118,7 +122,7 @@ fn apply_toplevel_fullscreen(fs: bool) {
         32,
         host.toplevel,
         host.atoms.net_wm_state,
-        ClientMessageData::from([u32::from(fs), host.atoms.net_wm_state_fullscreen, 0, 1, 0]),
+        ClientMessageData::from([u32::from(enabled), atom(&host.atoms), 0, 1, 0]),
     );
     let _ = conn.send_event(
         false,

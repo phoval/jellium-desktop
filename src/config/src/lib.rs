@@ -72,6 +72,7 @@ struct SettingsData {
     disabled_video_codecs: Vec<String>,
     window_decorations: Option<WindowDecorations>,
     hide_scrollbar: bool,
+    always_on_top: bool,
     check_for_updates: bool,
     ignored_update_version: String,
 }
@@ -94,6 +95,7 @@ impl Default for SettingsData {
             disabled_video_codecs: Vec::new(),
             window_decorations: None,
             hide_scrollbar: true,
+            always_on_top: false,
             check_for_updates: true,
             ignored_update_version: String::new(),
         }
@@ -180,6 +182,9 @@ struct SettingsFile {
 
     #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     ignored_update_version: Option<String>,
+
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    always_on_top: Option<bool>,
 }
 
 /// Reads any JSON value and yields `None` unless it deserializes as `T`, so a
@@ -348,6 +353,9 @@ impl SettingsData {
         if let Some(v) = file.ignored_update_version {
             self.ignored_update_version = v;
         }
+        if let Some(v) = file.always_on_top {
+            self.always_on_top = v;
+        }
     }
 
     fn to_file(&self) -> SettingsFile {
@@ -390,6 +398,7 @@ impl SettingsData {
             check_for_updates: (!self.check_for_updates).then_some(false),
             ignored_update_version: (!self.ignored_update_version.is_empty())
                 .then(|| self.ignored_update_version.clone()),
+            always_on_top: self.always_on_top.then_some(true),
         }
     }
 
@@ -699,6 +708,7 @@ pub fn titlebar_theme_color() -> bool {
     window_decorations_mode() == WindowDecorations::ServerThemed
 }
 bool_accessors!(hide_scrollbar, set_hide_scrollbar, hide_scrollbar);
+bool_accessors!(always_on_top, set_always_on_top, always_on_top);
 bool_accessors!(check_for_updates, set_check_for_updates, check_for_updates);
 string_accessors!(
     ignored_update_version,
@@ -860,6 +870,7 @@ mod tests {
             disabled_video_codecs: vec!["hevc".into()],
             window_decorations: Some(WindowDecorations::ServerThemed),
             hide_scrollbar: false,
+            always_on_top: true,
             check_for_updates: false,
             ignored_update_version: "0.2.0".into(),
         };
@@ -891,6 +902,7 @@ mod tests {
                 "deviceName",
                 "checkForUpdates",
                 "ignoredUpdateVersion",
+                "alwaysOnTop",
             ]
         );
         assert!(text.contains(r#""windowDecorations":"serverThemed""#));

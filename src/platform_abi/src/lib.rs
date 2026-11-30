@@ -542,6 +542,13 @@ pub trait Platform: Send + Sync {
     fn set_fullscreen(&self, v: bool);
     fn toggle_fullscreen(&self);
 
+    /// Whether keeping the window above other windows is supported on this
+    /// platform. Wayland has no client protocol for always-on-top.
+    fn always_on_top_supported(&self) -> bool {
+        false
+    }
+    fn set_always_on_top(&self, _on: bool) {}
+
     /// The controls an app-drawn titlebar drives, or `None` where the OS or
     /// the window manager draws the app window's titlebar.
     fn titlebar_controls(&self) -> Option<&dyn TitlebarControls>;
