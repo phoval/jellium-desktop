@@ -242,6 +242,13 @@ fn apply_defaults(
     set("osc", "no")?;
     set("display-tags", "")?;
 
+    // Let jellyfin-web's Subtitle Appearance text size (mpv `sub-scale`) reach
+    // ASS/SSA subtitles too, while preserving script styling (position/colors/fonts).
+    set("sub-ass-override", "scale")?;
+    // Lift subtitles slightly off the bottom edge to match jellyfin-web's
+    // fullscreen placement (sub-pos 100 = bottom; lower = higher).
+    set("sub-pos", "95")?;
+
     // Track selection is owned by Jellyfin. Disable mpv's heuristic
     // so unspecified tracks stay disabled instead of being auto-picked
     // by language / default-flag / codec scoring.
