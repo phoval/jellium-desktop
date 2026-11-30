@@ -280,7 +280,12 @@ fn ignored_key(model: &Model, event: &Event) -> Option<IgnoredKey> {
     };
     match key.as_ref() {
         Key::Named(Named::Escape) if model.stack.occupied() => Some(IgnoredKey::Escape),
-        Key::Named(Named::Tab) if model.stack.identity() == Some(Identity::SettingsOverlay) => {
+        Key::Named(Named::Tab)
+            if matches!(
+                model.stack.identity(),
+                Some(Identity::SettingsOverlay | Identity::UpdateAvailable)
+            ) =>
+        {
             Some(IgnoredKey::Focus(if modifiers.shift() {
                 Direction::Backward
             } else {
@@ -324,9 +329,24 @@ pub struct Model {
     web_top: std::ffi::c_int,
     basis: WindowBasis,
     theme: Theme,
+    pending_update: Option<jfn_cef::ReleaseInfo>,
 }
 
 impl Model {
+    fn reconcile_update(&mut self) -> bool {
+        if !self.inputs.video_active
+            && !self.stack.occupied()
+            && let Some(release) = self.pending_update.take()
+        {
+            self.stack.update(
+                Transition::ShowUpdateAvailable(release),
+                &mut self.connection,
+            );
+            return true;
+        }
+        false
+    }
+
     fn titlebar_shown(&self) -> bool {
         state::titlebar_shown(self.web_top, self.inputs)
     }
@@ -469,11 +489,16 @@ impl FocusMemory {
                 &mut iced_core::widget::operation::focusable::focus::<()>(id),
             );
         }
-        if self.modal_identity == Some(Identity::SettingsOverlay)
-            && let Some(mut operation) = self.settings_chain.take()
+        if matches!(
+            self.modal_identity,
+            Some(Identity::SettingsOverlay | Identity::UpdateAvailable)
+        ) && let Some(mut operation) = self.settings_chain.take()
         {
             operate_all(ui, renderer, &mut *operation);
-        } else if self.modal_identity != Some(Identity::SettingsOverlay) {
+        } else if !matches!(
+            self.modal_identity,
+            Some(Identity::SettingsOverlay | Identity::UpdateAvailable)
+        ) {
             self.settings_chain = None;
         }
         if let Some(restoration) = plan.restoration {
@@ -638,6 +663,7 @@ impl Loop {
                 chrome_background: crate::shell::theme::chrome_background(),
                 ..Theme::default()
             },
+            pending_update: None,
         };
         let waker = shell::Waker::new({
             let wake = Arc::clone(&wake);
@@ -790,22 +816,42 @@ impl Loop {
             Work::EditAt { field, command } => {
                 self.deferred.push(Deferred::Edit(field, command));
             }
-            Work::WebAttached(overlay) => self.model.connection.attach(overlay),
+            Work::WebAttached(overlay) => {
+                if crate::shell::update::should_check_on_startup(
+                    &self.model.stack.metadata().app_version,
+                    jfn_config::check_for_updates(),
+                    crate::shell::update::is_flatpak(),
+                ) && let Err(error) =
+                    overlay.check_for_updates(crate::shell::update::GITHUB_LATEST_RELEASE_URL)
+                {
+                    tracing::debug!("startup update check skipped: {error}");
+                }
+                self.model.connection.attach(overlay);
+            }
             Work::WebEvent(event) => {
-                let connection = &mut self.model.connection;
                 match event {
                     jfn_cef::WebEvent::ProbeFinished { cycle, base } => match base {
-                        Some(base) => connection.probe_resolved(cycle, base),
-                        None => connection.probe_failed(cycle),
+                        Some(base) => self.model.connection.probe_resolved(cycle, base),
+                        None => self.model.connection.probe_failed(cycle),
                     },
                     jfn_cef::WebEvent::NavigationFailed(navigation) => {
-                        connection.navigation_failed(navigation)
+                        self.model.connection.navigation_failed(navigation)
                     }
                     jfn_cef::WebEvent::FramePresented(presented) => {
-                        connection.frame_presented(presented)
+                        self.model.connection.frame_presented(presented)
                     }
+                    jfn_cef::WebEvent::UpdateCheckFinished(Some(release)) => {
+                        if crate::shell::update::should_notify(
+                            &self.model.stack.metadata().app_version,
+                            &jfn_config::ignored_update_version(),
+                            &release,
+                        ) {
+                            self.model.pending_update = Some(release);
+                        }
+                    }
+                    jfn_cef::WebEvent::UpdateCheckFinished(None) => {}
                 }
-                connection.flush_requests();
+                self.model.connection.flush_requests();
             }
             Work::Shutdown => return Flow::Stop,
         }
@@ -825,6 +871,9 @@ impl Loop {
         // Derive the modal view from the actor-owned connection.
         self.model.screen = self.model.connection.screen();
         self.model.stack.reconcile(&self.model.screen);
+        if self.model.reconcile_update() {
+            self.discard_cache();
+        }
         self.pending = self.pending.merge(
             self.model
                 .connection
@@ -1642,6 +1691,7 @@ mod tests {
             web_top: 0,
             basis: WindowBasis::FIXED,
             theme: Theme::default(),
+            pending_update: None,
         };
         model.apply_message_batch(messages);
 
@@ -1717,6 +1767,7 @@ mod tests {
             web_top: 0,
             basis: WindowBasis::FIXED,
             theme: Theme::default(),
+            pending_update: None,
         };
         for message in ordered[..4].iter().cloned() {
             model.update(message);
@@ -1745,6 +1796,7 @@ mod tests {
             web_top: 0,
             basis: WindowBasis::FIXED,
             theme: Theme::default(),
+            pending_update: None,
         };
         let pre_event_focus = Some(crate::shell::settings::DEVICE_NAME_FIELD);
         let pre_event_scroll =
@@ -1861,6 +1913,7 @@ mod tests {
             web_top: 0,
             basis: WindowBasis::FIXED,
             theme: Theme::default(),
+            pending_update: None,
         };
 
         assert_eq!(
@@ -1876,6 +1929,55 @@ mod tests {
                 &key(iced_core::keyboard::key::Named::Tab, Modifiers::SHIFT)
             ),
             Some(IgnoredKey::Focus(Direction::Backward))
+        );
+    }
+
+    #[test]
+    fn pending_update_waits_for_idle_modal_stack_and_video_stop() {
+        let release = jfn_cef::ReleaseInfo {
+            version: "0.2.0".to_owned(),
+            tag: "v0.2.0".to_owned(),
+            url: "https://github.com/phoval/jellium-desktop/releases/tag/v0.2.0".to_owned(),
+            name: None,
+            notes: None,
+        };
+        let mut model = Model {
+            stack: Stack::testing_settings(),
+            screen: crate::connection::Screen::Gone,
+            connection: crate::connection::Connection::new(String::new()),
+            titlebar: Titlebar::new(),
+            inputs: ChromeInputs {
+                video_active: true,
+                osd_visible: false,
+            },
+            web_top: 0,
+            basis: WindowBasis::FIXED,
+            theme: Theme::default(),
+            pending_update: Some(release),
+        };
+
+        // Settings is open and video is active: do not interrupt.
+        assert!(!model.reconcile_update());
+        assert_eq!(model.stack.identity(), Some(Identity::SettingsOverlay));
+        assert!(model.pending_update.is_some());
+
+        // Closing Settings while video is still active still defers the popup.
+        model.transition(Transition::Escape);
+        assert!(!model.reconcile_update());
+        assert!(!model.stack.occupied());
+        assert!(model.pending_update.is_some());
+
+        // Once video stops and stack is empty, the update modal appears once.
+        model.inputs.video_active = false;
+        assert!(model.reconcile_update());
+        assert_eq!(model.stack.identity(), Some(Identity::UpdateAvailable));
+        assert!(model.pending_update.is_none());
+        assert_eq!(
+            ignored_key(
+                &model,
+                &key(iced_core::keyboard::key::Named::Tab, Modifiers::empty())
+            ),
+            Some(IgnoredKey::Focus(Direction::Forward))
         );
     }
 }

@@ -340,6 +340,7 @@ impl iced_widget::container::Catalog for Theme {
             ContainerClass::Backdrop => Some(self.backdrop),
             ContainerClass::Chrome => Some(self.chrome_background),
             ContainerClass::Card => Some(CARD),
+            ContainerClass::Well => Some(FIELD),
         };
         let background = fill.map(iced_core::Background::Color);
         let border = match class {
@@ -347,6 +348,11 @@ impl iced_widget::container::Catalog for Theme {
                 color: CARD_BORDER,
                 width: 1.0,
                 radius: 8.0.into(),
+            },
+            ContainerClass::Well => iced_core::Border {
+                color: CARD_BORDER,
+                width: 1.0,
+                radius: 4.0.into(),
             },
             _ => iced_core::Border::default(),
         };
@@ -389,4 +395,7 @@ pub enum ContainerClass {
     /// The about panel's body: [`CARD`], a one-pixel [`CARD_BORDER`],
     /// eight-pixel corners.
     Card,
+    /// Inset surface inside a card (such as scrollable release notes):
+    /// [`FIELD`], a one-pixel [`CARD_BORDER`], four-pixel corners.
+    Well,
 }

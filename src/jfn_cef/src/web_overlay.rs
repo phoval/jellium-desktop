@@ -255,6 +255,14 @@ impl WebOverlay {
         self.post_operation(Operation::CancelProbe)
     }
 
+    /// Queue a one-shot GitHub release check using Chromium's proxy and TLS
+    /// configuration.
+    pub fn check_for_updates(&self, url: &str) -> Result<(), crate::ready::ReadinessError> {
+        self.post_operation(Operation::CheckForUpdates {
+            url: url.to_owned(),
+        })
+    }
+
     /// Queue a navigation, retaining it until a browser exists.
     pub fn navigate(
         &self,
@@ -281,6 +289,7 @@ impl WebOverlay {
             Box::new(move || match operation {
                 Operation::Probe { cycle, url } => probe(&overlay, cycle, &url),
                 Operation::CancelProbe => cancel_probe_on_ui(),
+                Operation::CheckForUpdates { url } => check_for_updates(&overlay, &url),
                 Operation::Navigate { navigation, url } => overlay.navigate_on_ui(navigation, &url),
                 Operation::Abandon { navigation } => overlay.abandon_on_ui(navigation),
             }),
@@ -517,6 +526,9 @@ enum Operation {
         url: String,
     },
     CancelProbe,
+    CheckForUpdates {
+        url: String,
+    },
     Navigate {
         navigation: crate::Navigation,
         url: String,
@@ -528,6 +540,13 @@ enum Operation {
 
 fn cancel_probe_on_ui() {
     let previous = PROBE.lock().take();
+    if let Some(previous) = previous {
+        previous.cancel_on_ui();
+    }
+}
+
+fn cancel_update_check_on_ui() {
+    let previous = UPDATE_CHECK.lock().take();
     if let Some(previous) = previous {
         previous.cancel_on_ui();
     }
@@ -546,8 +565,24 @@ fn probe(overlay: &WebOverlay, cycle: u64, url: &str) {
     *PROBE.lock() = Some(probe);
 }
 
+fn check_for_updates(overlay: &WebOverlay, url: &str) {
+    cancel_update_check_on_ui();
+    let Some(handler) = overlay.inner.deferred_navigation.on_event.get().cloned() else {
+        return;
+    };
+    let check = crate::update_check::UpdateCheck::start(
+        Arc::clone(&overlay.inner.session),
+        url,
+        Box::new(move |release| handler(crate::WebEvent::UpdateCheckFinished(release))),
+    );
+    *UPDATE_CHECK.lock() = Some(check);
+}
+
 /// The in-flight probe, kept alive for the length of the request it made.
 static PROBE: Mutex<Option<crate::server_probe::Probe>> = Mutex::new(None);
+
+/// The in-flight startup update check, kept alive for the length of its request.
+static UPDATE_CHECK: Mutex<Option<crate::update_check::UpdateCheck>> = Mutex::new(None);
 
 type DrainSender = Arc<Mutex<Option<std::sync::mpsc::Sender<Option<Arc<Inner>>>>>>;
 
@@ -560,6 +595,7 @@ wrap_task! {
         fn execute(&self) {
             // URL request cancellation belongs on its CEF UI thread.
             if let Some(probe) = PROBE.lock().take() { probe.cancel_on_ui(); }
+            if let Some(check) = UPDATE_CHECK.lock().take() { check.cancel_on_ui(); }
             if let Some(sender) = self.sender.lock().take() {
                 let _ = sender.send(self.overlay.client());
             }

@@ -24,11 +24,21 @@ impl NavigationPresented {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleaseInfo {
+    pub version: String,
+    pub tag: String,
+    pub url: String,
+    pub name: Option<String>,
+    pub notes: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub enum WebEvent {
     ProbeFinished { cycle: u64, base: Option<String> },
     NavigationFailed(Navigation),
     FramePresented(NavigationPresented),
+    UpdateCheckFinished(Option<ReleaseInfo>),
 }
 /// Called from CEF callbacks; handlers should enqueue work and return promptly.
 pub type WebEventHandler = std::sync::Arc<dyn Fn(WebEvent) + Send + Sync>;

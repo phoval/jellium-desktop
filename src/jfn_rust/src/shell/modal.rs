@@ -12,6 +12,7 @@ use crate::shell::actor::Deadline;
 use crate::shell::connect::Connect;
 use crate::shell::settings_overlay::{Outcome as OverlayOutcome, SettingsOverlay, Tab};
 use crate::shell::theme::Theme;
+use crate::shell::update::{Outcome as UpdateOutcome, UpdateAvailable};
 
 /// The shell overlay's modal views, bottom first. The top is drawn.
 pub struct Stack {
@@ -26,12 +27,14 @@ pub struct Stack {
 pub enum Identity {
     Connect,
     SettingsOverlay,
+    UpdateAvailable,
 }
 
 /// One modal view.
 pub enum View {
     Connect(Connect),
     SettingsOverlay(Box<SettingsOverlay>),
+    UpdateAvailable(UpdateAvailable),
 }
 
 /// Everything that can change the stack.
@@ -41,6 +44,8 @@ pub enum Transition {
     OpenAbout,
     /// A shared app menu or the web UI asked for client settings.
     OpenClientSettings,
+    /// A newer stable GitHub release was found at startup.
+    ShowUpdateAvailable(jfn_cef::ReleaseInfo),
     /// Escape reached the stack unhandled.
     Escape,
     /// A message the top view published.
@@ -54,6 +59,7 @@ pub enum Transition {
 pub enum Message {
     Connect(crate::shell::connect::Message),
     SettingsOverlay(crate::shell::settings_overlay::Message),
+    UpdateAvailable(crate::shell::update::Message),
 }
 
 impl Stack {
@@ -70,6 +76,10 @@ impl Stack {
 
     pub fn occupied(&self) -> bool {
         !self.views.is_empty()
+    }
+
+    pub fn metadata(&self) -> &crate::shell::metadata::ApplicationMetadata {
+        &self.metadata
     }
 
     #[cfg(test)]
@@ -96,7 +106,7 @@ impl Stack {
     fn overlay_mut(&mut self) -> Option<&mut SettingsOverlay> {
         self.views.iter_mut().find_map(|view| match view {
             View::SettingsOverlay(overlay) => Some(overlay.as_mut()),
-            View::Connect(_) => None,
+            View::Connect(_) | View::UpdateAvailable(_) => None,
         })
     }
 
@@ -107,7 +117,7 @@ impl Stack {
     pub fn active_settings_tab(&self) -> Option<Tab> {
         self.views.iter().find_map(|view| match view {
             View::SettingsOverlay(overlay) => Some(overlay.active()),
-            View::Connect(_) => None,
+            View::Connect(_) | View::UpdateAvailable(_) => None,
         })
     }
 
@@ -116,12 +126,23 @@ impl Stack {
         match transition {
             Transition::OpenAbout => self.open_overlay(Tab::About),
             Transition::OpenClientSettings => self.open_overlay(Tab::Settings),
+            Transition::ShowUpdateAvailable(release) => {
+                if !self.occupied() {
+                    self.views.push(View::UpdateAvailable(UpdateAvailable::new(
+                        self.metadata.app_version.clone(),
+                        release,
+                    )));
+                }
+            }
             Transition::Escape => match self.top() {
                 Some(View::Connect(_)) => connection.cancel(),
                 Some(View::SettingsOverlay(_)) => {
                     if let Some(View::SettingsOverlay(overlay)) = self.views.last_mut() {
                         overlay.dismiss();
                     }
+                    self.views.pop();
+                }
+                Some(View::UpdateAvailable(_)) => {
                     self.views.pop();
                 }
                 None => {}
@@ -165,6 +186,14 @@ impl Stack {
                     }
                 }
             }
+            (Some(View::UpdateAvailable(update)), Message::UpdateAvailable(message)) => {
+                match update.update(message) {
+                    UpdateOutcome::None => {}
+                    UpdateOutcome::Dismiss => {
+                        self.views.pop();
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -192,6 +221,9 @@ impl Stack {
             Some(View::SettingsOverlay(overlay)) => {
                 overlay.view().map(Message::SettingsOverlay).boxed()
             }
+            Some(View::UpdateAvailable(update)) => {
+                update.view().map(Message::UpdateAvailable).boxed()
+            }
             None => iced_widget::space::horizontal().boxed(),
         }
     }
@@ -202,6 +234,7 @@ impl Stack {
         match self.top() {
             Some(View::Connect(connect)) => connect.backdrop(chrome, screen),
             Some(View::SettingsOverlay(overlay)) => overlay.backdrop(),
+            Some(View::UpdateAvailable(update)) => update.backdrop(),
             None => Color::TRANSPARENT,
         }
     }
@@ -212,7 +245,7 @@ impl Stack {
             .iter()
             .fold(Deadline::none(), |deadline, view| match view {
                 View::Connect(connect) => deadline.merge(connect.deadline(screen)),
-                View::SettingsOverlay(_) => deadline,
+                View::SettingsOverlay(_) | View::UpdateAvailable(_) => deadline,
             })
     }
 
@@ -221,6 +254,7 @@ impl Stack {
         match self.top() {
             Some(View::Connect(_)) => Some(Identity::Connect),
             Some(View::SettingsOverlay(_)) => Some(Identity::SettingsOverlay),
+            Some(View::UpdateAvailable(_)) => Some(Identity::UpdateAvailable),
             None => None,
         }
     }
@@ -230,6 +264,7 @@ impl Stack {
         match self.top() {
             Some(View::Connect(connect)) => connect.focus_target(screen),
             Some(View::SettingsOverlay(overlay)) => overlay.focus_target(),
+            Some(View::UpdateAvailable(update)) => update.focus_target(),
             None => None,
         }
     }
@@ -318,5 +353,37 @@ mod tests {
             )));
             assert!(!stack.occupied());
         }
+    }
+
+    #[test]
+    fn update_available_opens_only_when_stack_is_empty_and_closes_on_escape_or_later() {
+        let release = jfn_cef::ReleaseInfo {
+            version: "0.2.0".to_owned(),
+            tag: "v0.2.0".to_owned(),
+            url: "https://github.com/phoval/jellium-desktop/releases/tag/v0.2.0".to_owned(),
+            name: None,
+            notes: None,
+        };
+        let mut stack = Stack::empty(
+            crate::shell::metadata::ApplicationMetadata::testing(),
+            crate::shell::settings::Settings::testing,
+        );
+        stack.transition(Transition::OpenClientSettings);
+        stack.transition(Transition::ShowUpdateAvailable(release.clone()));
+        assert_eq!(stack.identity(), Some(Identity::SettingsOverlay));
+
+        stack.transition(Transition::Escape);
+        assert!(!stack.occupied());
+
+        stack.transition(Transition::ShowUpdateAvailable(release.clone()));
+        assert_eq!(stack.identity(), Some(Identity::UpdateAvailable));
+        stack.transition(Transition::Escape);
+        assert!(!stack.occupied());
+
+        stack.transition(Transition::ShowUpdateAvailable(release));
+        stack.transition(Transition::Message(Message::UpdateAvailable(
+            crate::shell::update::Message::Later,
+        )));
+        assert!(!stack.occupied());
     }
 }
