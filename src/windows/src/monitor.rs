@@ -36,6 +36,19 @@ impl Monitor {
         }
     }
 
+    pub(crate) fn find_handle(name: &ScreenName) -> Option<HMONITOR> {
+        let handles = enumerate().ok()?;
+        for handle in handles {
+            let Ok(monitor) = Monitor::of(handle) else {
+                continue;
+            };
+            if monitor.name().as_ref() == Some(name) {
+                return Some(handle);
+            }
+        }
+        None
+    }
+
     pub(crate) fn find(name: &ScreenName) -> Result<Option<TargetScreen>, ClampError> {
         for (index, handle) in enumerate()?.into_iter().enumerate() {
             let monitor = Monitor::of(handle).map_err(|_| ClampError::MonitorInfo)?;

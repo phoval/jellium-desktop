@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 use jfn_platform_abi::{
     BootGeometry, LogicalSize, PhysicalSize, PlacedGeometry, Platform, Scale, Unrepresentable,
-    WindowGeometry, WindowPlacement, WindowSource, WindowStateError, geometry::ClampError,
+    WindowGeometry, WindowSource, WindowStateError, geometry::ClampError,
 };
 
 use jfn_config::JfnWindowGeometry;
@@ -39,20 +39,27 @@ impl WindowGeometryController {
     /// scale + clamp from the platform.
     pub fn boot(&self) -> Result<BootGeometry, BootGeometryError> {
         let mut g = jfn_config::window_geometry();
+        let app_owned = matches!(plat().window_owner(), jfn_platform_abi::WindowOwner::App(_));
         match jfn_config::startup_window_mode() {
-            jfn_config::StartupWindowMode::Remember => {}
+            // For mpv-owned windows (Windows/macOS/X11), passing
+            // `window-maximized=yes` during mpv VO creation can mis-size the
+            // initial window under non-100% DPI scaling (#625). Defer the
+            // maximize to `apply_startup_window_mode()` after readiness.
+            jfn_config::StartupWindowMode::Remember => {
+                if !app_owned {
+                    g.maximized = false;
+                }
+            }
             // Explicit startup modes override the previous session's maximized
-            // flag. For mpv-owned windows (Windows/X11/macOS), maximize is
-            // applied after readiness rather than during VO creation.
+            // flag; mpv-owned windows still defer maximize until readiness.
             jfn_config::StartupWindowMode::Maximized => {
-                g.maximized =
-                    matches!(plat().window_owner(), jfn_platform_abi::WindowOwner::App(_));
+                g.maximized = app_owned;
             }
             jfn_config::StartupWindowMode::Windowed | jfn_config::StartupWindowMode::Fullscreen => {
                 g.maximized = false;
             }
         }
-        let scale = plat().display_scale(g.placement.as_ref().map(WindowPlacement::position));
+        let scale = plat().placement_display_scale(g.placement.as_ref());
         resolve_boot(g, scale, |w| plat().clamp_window_geometry(w))
     }
 
@@ -162,7 +169,7 @@ mod tests {
     use super::*;
     use jfn_platform_abi::geometry::{Bounds, clamp_to_screen};
     use jfn_platform_abi::{
-        MpvScreen, ScreenName, TargetScreen, WindowExtent, WindowPos, WindowState,
+        MpvScreen, ScreenName, TargetScreen, WindowExtent, WindowPlacement, WindowPos, WindowState,
     };
 
     struct FakeWindowSource {

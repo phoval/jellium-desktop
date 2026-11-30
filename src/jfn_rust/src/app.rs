@@ -1414,22 +1414,31 @@ pub(crate) fn apply_startup_window_mode() {
     if jfn_config::always_on_top() && plat().always_on_top_supported() {
         plat().set_always_on_top(true);
     }
-    match jfn_config::startup_window_mode() {
-        jfn_config::StartupWindowMode::Fullscreen => plat().set_fullscreen(true),
-        jfn_config::StartupWindowMode::Maximized => {
-            if matches!(
-                plat().window_owner().source().window_state(),
-                Ok(w) if w.maximized
-            ) {
-                return;
-            }
-            if let Some(controls) = plat().titlebar_controls() {
-                controls.toggle_maximize();
-            } else {
-                jfn_mpv::api::jfn_mpv_set_window_maximized(true);
-            }
+    let should_maximize = match jfn_config::startup_window_mode() {
+        jfn_config::StartupWindowMode::Fullscreen => {
+            plat().set_fullscreen(true);
+            return;
         }
-        jfn_config::StartupWindowMode::Remember | jfn_config::StartupWindowMode::Windowed => {}
+        jfn_config::StartupWindowMode::Maximized => true,
+        jfn_config::StartupWindowMode::Remember => {
+            !matches!(plat().window_owner(), jfn_platform_abi::WindowOwner::App(_))
+                && jfn_config::window_geometry().maximized
+        }
+        jfn_config::StartupWindowMode::Windowed => false,
+    };
+    if !should_maximize {
+        return;
+    }
+    if matches!(
+        plat().window_owner().source().window_state(),
+        Ok(w) if w.maximized
+    ) {
+        return;
+    }
+    if let Some(controls) = plat().titlebar_controls() {
+        controls.toggle_maximize();
+    } else {
+        jfn_mpv::api::jfn_mpv_set_window_maximized(true);
     }
 }
 
