@@ -40,6 +40,8 @@ struct SettingsData {
     disabled_video_codecs: Vec<String>,
     window_decorations: Option<WindowDecorations>,
     hide_scrollbar: bool,
+    check_for_updates: bool,
+    ignored_update_version: String,
 }
 
 impl Default for SettingsData {
@@ -59,6 +61,8 @@ impl Default for SettingsData {
             disabled_video_codecs: Vec::new(),
             window_decorations: None,
             hide_scrollbar: true,
+            check_for_updates: true,
+            ignored_update_version: String::new(),
         }
     }
 }
@@ -134,6 +138,12 @@ struct SettingsFile {
 
     #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     device_name: Option<String>,
+
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    check_for_updates: Option<bool>,
+
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    ignored_update_version: Option<String>,
 }
 
 /// Reads any JSON value and yields `None` unless it deserializes as `T`, so a
@@ -292,6 +302,12 @@ impl SettingsData {
         if let Some(v) = file.hide_scrollbar {
             self.hide_scrollbar = v;
         }
+        if let Some(v) = file.check_for_updates {
+            self.check_for_updates = v;
+        }
+        if let Some(v) = file.ignored_update_version {
+            self.ignored_update_version = v;
+        }
     }
 
     fn to_file(&self) -> SettingsFile {
@@ -329,6 +345,9 @@ impl SettingsData {
             window_decorations: self.window_decorations,
             hide_scrollbar: (!self.hide_scrollbar).then_some(false),
             device_name: (!self.device_name.is_empty()).then(|| self.device_name.clone()),
+            check_for_updates: (!self.check_for_updates).then_some(false),
+            ignored_update_version: (!self.ignored_update_version.is_empty())
+                .then(|| self.ignored_update_version.clone()),
         }
     }
 
@@ -629,6 +648,12 @@ pub fn titlebar_theme_color() -> bool {
     window_decorations_mode() == WindowDecorations::ServerThemed
 }
 bool_accessors!(hide_scrollbar, set_hide_scrollbar, hide_scrollbar);
+bool_accessors!(check_for_updates, set_check_for_updates, check_for_updates);
+string_accessors!(
+    ignored_update_version,
+    set_ignored_update_version,
+    ignored_update_version
+);
 
 pub fn window_geometry() -> JfnWindowGeometry {
     state().lock().data.window.clone()
@@ -783,6 +808,8 @@ mod tests {
             disabled_video_codecs: vec!["hevc".into()],
             window_decorations: Some(WindowDecorations::ServerThemed),
             hide_scrollbar: false,
+            check_for_updates: false,
+            ignored_update_version: "0.2.0".into(),
         };
         let text = serde_json::to_string(&data.to_file()).expect("serializes");
         assert_eq!(
@@ -809,6 +836,8 @@ mod tests {
                 "windowDecorations",
                 "hideScrollbar",
                 "deviceName",
+                "checkForUpdates",
+                "ignoredUpdateVersion",
             ]
         );
         assert!(text.contains(r#""windowDecorations":"serverThemed""#));
@@ -821,7 +850,27 @@ mod tests {
         assert_eq!(data.hwdec.as_str(), "auto");
         assert!(data.transparent_titlebar);
         assert!(data.hide_scrollbar);
+        assert!(data.check_for_updates);
+        assert!(data.ignored_update_version.is_empty());
         assert_eq!(data.window.placement, None);
+    }
+
+    #[test]
+    fn update_settings_round_trip_and_omit_defaults() {
+        let disabled = loaded(r#"{"checkForUpdates":false,"ignoredUpdateVersion":"0.2.0"}"#);
+        assert!(!disabled.check_for_updates);
+        assert_eq!(disabled.ignored_update_version, "0.2.0");
+        let saved = serde_json::to_string(&disabled.to_file()).expect("serializes");
+        assert!(saved.contains(r#""checkForUpdates":false"#));
+        assert!(saved.contains(r#""ignoredUpdateVersion":"0.2.0""#));
+        let reloaded = loaded(&saved);
+        assert!(!reloaded.check_for_updates);
+        assert_eq!(reloaded.ignored_update_version, "0.2.0");
+
+        let default_json =
+            serde_json::to_string(&SettingsData::default().to_file()).expect("serializes");
+        assert!(!default_json.contains("checkForUpdates"));
+        assert!(!default_json.contains("ignoredUpdateVersion"));
     }
 
     #[test]

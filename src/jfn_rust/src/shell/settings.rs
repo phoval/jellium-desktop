@@ -44,6 +44,7 @@ pub const TRANSPARENT_TITLEBAR_CONTROL: Id = Id::new("shell-settings-transparent
 pub const HIDE_SCROLLBAR_CONTROL: Id = Id::new("shell-settings-hide-scrollbar");
 pub const DEVICE_NAME_FIELD: Id = Id::new("shell-settings-device-name");
 pub const LOG_LEVEL_CONTROL: Id = Id::new("shell-settings-log-level");
+pub const CHECK_FOR_UPDATES_CONTROL: Id = Id::new("shell-settings-check-for-updates");
 pub const OPEN_MPV_CONFIG_CONTROL: Id = Id::new("shell-settings-open-mpv-config");
 pub const RESET_SERVER_CONTROL: Id = Id::new("shell-settings-reset-server");
 
@@ -74,6 +75,7 @@ pub enum Message {
     DeviceNameEdited(String),
     CommitDeviceName,
     LogLevelChanged(String),
+    CheckForUpdatesChanged(bool),
     OpenMpvConfigDirectory,
     ResetSavedServer,
 }
@@ -283,6 +285,13 @@ impl Settings {
                 ),
                 "Set the application log verbosity level. Requires restart.",
                 log_notice,
+            ))
+            .push(self.toggle(
+                CHECK_FOR_UPDATES_CONTROL,
+                "Check for Updates on Startup",
+                jfn_config::check_for_updates(),
+                Message::CheckForUpdatesChanged,
+                "Check GitHub for new releases when the application starts.",
             ));
         controls = controls.push(self.group(SECTION_TITLES[3], advanced));
         if self.server_available {
@@ -396,6 +405,7 @@ impl Settings {
                 return Outcome::None;
             }
             Message::LogLevelChanged(value) => jfn_config::set_log_level(&value),
+            Message::CheckForUpdatesChanged(value) => jfn_config::set_check_for_updates(value),
             Message::OpenMpvConfigDirectory => {
                 if let Some(lease) = jfn_platform_abi::try_lease() {
                     lease.platform().open_path(&jfn_paths::mpv_home());
@@ -578,7 +588,12 @@ fn control_order(display: DisplayBackend, decorations: bool, server: bool) -> Ve
     if transparent_titlebar_visible(display) {
         ids.push(TRANSPARENT_TITLEBAR_CONTROL);
     }
-    ids.extend([HIDE_SCROLLBAR_CONTROL, DEVICE_NAME_FIELD, LOG_LEVEL_CONTROL]);
+    ids.extend([
+        HIDE_SCROLLBAR_CONTROL,
+        DEVICE_NAME_FIELD,
+        LOG_LEVEL_CONTROL,
+        CHECK_FOR_UPDATES_CONTROL,
+    ]);
     if server {
         ids.extend([OPEN_MPV_CONFIG_CONTROL, RESET_SERVER_CONTROL]);
     }
@@ -729,6 +744,7 @@ mod tests {
                 HIDE_SCROLLBAR_CONTROL,
                 DEVICE_NAME_FIELD,
                 LOG_LEVEL_CONTROL,
+                CHECK_FOR_UPDATES_CONTROL,
                 OPEN_MPV_CONFIG_CONTROL,
                 RESET_SERVER_CONTROL,
             ]
@@ -745,6 +761,7 @@ mod tests {
                 HIDE_SCROLLBAR_CONTROL,
                 DEVICE_NAME_FIELD,
                 LOG_LEVEL_CONTROL,
+                CHECK_FOR_UPDATES_CONTROL,
             ]
         );
     }

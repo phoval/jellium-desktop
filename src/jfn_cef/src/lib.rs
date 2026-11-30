@@ -21,6 +21,7 @@ mod runtime;
 mod server_probe;
 mod state;
 mod ui_task;
+mod update_check;
 mod v8_handler;
 pub mod version;
 mod web_input;
@@ -38,6 +39,6 @@ pub use runtime::{
 };
 
 mod navigation;
-pub use navigation::{Navigation, NavigationPresented, WebEvent, WebEventHandler};
+pub use navigation::{Navigation, NavigationPresented, ReleaseInfo, WebEvent, WebEventHandler};
 
 pub use ready::ReadinessError as WebOperationError;

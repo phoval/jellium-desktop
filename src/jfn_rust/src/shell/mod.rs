@@ -28,6 +28,7 @@ pub mod settings_overlay;
 pub mod spinner;
 pub mod state;
 pub mod theme;
+pub mod update;
 
 use std::sync::OnceLock;
 
