@@ -8,15 +8,23 @@ use jfn_platform_abi::{
 const TOGGLE_FULLSCREEN: i32 = 26_500;
 const CLIENT_SETTINGS: i32 = TOGGLE_FULLSCREEN + 1;
 const EXIT: i32 = TOGGLE_FULLSCREEN + 2;
+const TOGGLE_ALWAYS_ON_TOP: i32 = TOGGLE_FULLSCREEN + 3;
 
-fn items(restricted: bool) -> Vec<MenuItem> {
+fn always_on_top_supported() -> bool {
+    jfn_platform_abi::try_lease().is_some_and(|platform| platform.always_on_top_supported())
+}
+
+fn items(restricted: bool, always_on_top: bool) -> Vec<MenuItem> {
     [
         (TOGGLE_FULLSCREEN, "Toggle Fullscreen"),
+        (TOGGLE_ALWAYS_ON_TOP, "Toggle Always on Top"),
         (CLIENT_SETTINGS, "Settings"),
         (EXIT, "Exit"),
     ]
     .into_iter()
-    .filter(|(id, _)| !restricted || *id != CLIENT_SETTINGS)
+    .filter(|(id, _)| {
+        (!restricted || *id != CLIENT_SETTINGS) && (always_on_top || *id != TOGGLE_ALWAYS_ON_TOP)
+    })
     .map(|(id, label)| MenuItem {
         id,
         label: label.to_owned(),
@@ -31,6 +39,14 @@ fn dispatch(id: i32) -> bool {
         TOGGLE_FULLSCREEN => {
             if let Some(platform) = jfn_platform_abi::try_lease() {
                 platform.toggle_fullscreen();
+            }
+        }
+        TOGGLE_ALWAYS_ON_TOP => {
+            let next = !jfn_config::always_on_top();
+            jfn_config::set_always_on_top(next);
+            jfn_config::settings_save_async();
+            if let Some(platform) = jfn_platform_abi::try_lease() {
+                platform.set_always_on_top(next);
             }
         }
         CLIENT_SETTINGS => crate::shell::shell_open_client_settings(),
@@ -52,7 +68,7 @@ fn open_host(
         return Ok(());
     };
     host.open(MenuRequest {
-        items: items(restricted),
+        items: items(restricted, platform.always_on_top_supported()),
         anchor,
         basis,
         width: 0,
@@ -71,7 +87,7 @@ pub(crate) fn shell_actions() -> crate::shell::ApplicationActions {
 }
 pub(crate) fn cef_menu() -> jfn_cef::ApplicationMenu {
     jfn_cef::ApplicationMenu {
-        items: items(false),
+        items: items(false, always_on_top_supported()),
         on_selected: std::sync::Arc::new(dispatch),
     }
 }
@@ -82,12 +98,30 @@ mod tests {
     #[test]
     fn restricted_menu_keeps_fullscreen_and_exit_but_omits_settings() {
         assert_eq!(
-            items(false).iter().map(|item| item.id).collect::<Vec<_>>(),
+            items(false, true)
+                .iter()
+                .map(|item| item.id)
+                .collect::<Vec<_>>(),
+            [
+                TOGGLE_FULLSCREEN,
+                TOGGLE_ALWAYS_ON_TOP,
+                CLIENT_SETTINGS,
+                EXIT
+            ]
+        );
+        assert_eq!(
+            items(false, false)
+                .iter()
+                .map(|item| item.id)
+                .collect::<Vec<_>>(),
             [TOGGLE_FULLSCREEN, CLIENT_SETTINGS, EXIT]
         );
         assert_eq!(
-            items(true).iter().map(|item| item.id).collect::<Vec<_>>(),
-            [TOGGLE_FULLSCREEN, EXIT]
+            items(true, true)
+                .iter()
+                .map(|item| item.id)
+                .collect::<Vec<_>>(),
+            [TOGGLE_FULLSCREEN, TOGGLE_ALWAYS_ON_TOP, EXIT]
         );
         assert!(!dispatch(jfn_platform_abi::MENU_DISMISSED));
     }

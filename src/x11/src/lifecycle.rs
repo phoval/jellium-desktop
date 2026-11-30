@@ -155,6 +155,7 @@ fn intern_atoms(conn: &RustConnection) -> Atoms {
         net_wm_state_skip_taskbar: intern_atom(conn, b"_NET_WM_STATE_SKIP_TASKBAR"),
         net_wm_state_skip_pager: intern_atom(conn, b"_NET_WM_STATE_SKIP_PAGER"),
         net_wm_state_fullscreen: intern_atom(conn, b"_NET_WM_STATE_FULLSCREEN"),
+        net_wm_state_above: intern_atom(conn, b"_NET_WM_STATE_ABOVE"),
         net_wm_state_maximized_vert: intern_atom(conn, b"_NET_WM_STATE_MAXIMIZED_VERT"),
         net_wm_state_maximized_horz: intern_atom(conn, b"_NET_WM_STATE_MAXIMIZED_HORZ"),
         wm_protocols: intern_atom(conn, b"WM_PROTOCOLS"),

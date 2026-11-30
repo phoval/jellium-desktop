@@ -40,6 +40,7 @@ pub(crate) fn set_supported_video_codecs<'a>(codecs: impl Iterator<Item = &'a st
     SUPPORTED_VIDEO_CODECS.get_or_init(|| codecs.map(str::to_owned).collect());
 }
 pub const STARTUP_MODE_CONTROL: Id = Id::new("shell-settings-startup-mode");
+pub const ALWAYS_ON_TOP_CONTROL: Id = Id::new("shell-settings-always-on-top");
 pub const WINDOW_DECORATION_CONTROL: Id = Id::new("shell-settings-window-decoration");
 pub const TRANSPARENT_TITLEBAR_CONTROL: Id = Id::new("shell-settings-transparent-titlebar");
 pub const HIDE_SCROLLBAR_CONTROL: Id = Id::new("shell-settings-hide-scrollbar");
@@ -65,6 +66,7 @@ pub const SECTION_TITLES: [&str; 6] = [
 pub enum Message {
     HardwareDecodingChanged(String),
     StartupWindowModeChanged(jfn_config::StartupWindowMode),
+    AlwaysOnTopChanged(bool),
     AudioPassthroughEdited(String),
     CommitAudioPassthrough,
     ExclusiveAudioOutputChanged(bool),
@@ -245,6 +247,17 @@ impl Settings {
             startup_mode_notice,
         )]
         .spacing(16);
+        if jfn_platform_abi::try_lease()
+            .is_some_and(|lease| lease.platform().always_on_top_supported())
+        {
+            advanced = advanced.push(self.toggle(
+                ALWAYS_ON_TOP_CONTROL,
+                "Always on Top",
+                jfn_config::always_on_top(),
+                Message::AlwaysOnTopChanged,
+                "Keep the window above other windows.",
+            ));
+        }
         if !self.decoration_options.is_empty() {
             let dec_notice = (jfn_config::configured_window_decorations()
                 != self.initial_decorations)
@@ -385,6 +398,12 @@ impl Settings {
     pub fn update(&mut self, message: Message) -> Outcome {
         match message {
             Message::StartupWindowModeChanged(value) => jfn_config::set_startup_window_mode(value),
+            Message::AlwaysOnTopChanged(value) => {
+                jfn_config::set_always_on_top(value);
+                if let Some(lease) = jfn_platform_abi::try_lease() {
+                    lease.platform().set_always_on_top(value);
+                }
+            }
             Message::HardwareDecodingChanged(value) => {
                 if let Ok(hwdec) = value.parse::<jfn_config::Hwdec>() {
                     jfn_config::set_hwdec(hwdec);
@@ -618,6 +637,11 @@ fn transparent_titlebar_visible(display: DisplayBackend) -> bool {
 }
 
 #[cfg(test)]
+fn always_on_top_visible(display: DisplayBackend) -> bool {
+    display != DisplayBackend::Wayland
+}
+
+#[cfg(test)]
 fn control_order(display: DisplayBackend, decorations: bool, server: bool) -> Vec<Id> {
     let mut ids = vec![
         HARDWARE_DECODING_CONTROL,
@@ -627,6 +651,9 @@ fn control_order(display: DisplayBackend, decorations: bool, server: bool) -> Ve
         FORCE_TRANSCODE_CONTROL,
         STARTUP_MODE_CONTROL,
     ];
+    if always_on_top_visible(display) {
+        ids.push(ALWAYS_ON_TOP_CONTROL);
+    }
     if decorations {
         ids.push(WINDOW_DECORATION_CONTROL);
     }
@@ -816,6 +843,7 @@ mod tests {
                 CHANNEL_LAYOUT_CONTROL,
                 FORCE_TRANSCODE_CONTROL,
                 STARTUP_MODE_CONTROL,
+                ALWAYS_ON_TOP_CONTROL,
                 TRANSPARENT_TITLEBAR_CONTROL,
                 HIDE_SCROLLBAR_CONTROL,
                 DEVICE_NAME_FIELD,

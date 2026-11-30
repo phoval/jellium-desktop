@@ -355,6 +355,14 @@ impl Platform for WindowsPlatform {
         win_toggle_fullscreen();
     }
 
+    fn always_on_top_supported(&self) -> bool {
+        true
+    }
+
+    fn set_always_on_top(&self, on: bool) {
+        jfn_mpv::api::jfn_mpv_set_ontop(on);
+    }
+
     // mpv's own WndProc settles the size; nothing here gates a frame
     fn resize_gate(&self) -> Option<&dyn jfn_platform_abi::ResizeGate> {
         None

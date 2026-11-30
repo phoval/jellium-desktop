@@ -610,6 +610,9 @@ pub unsafe fn jfn_mpv_set_aspect_mode(mode: *const c_char) {
 pub fn jfn_mpv_set_fullscreen(v: bool) {
     unsafe { set_flag(c"fullscreen", v) };
 }
+pub fn jfn_mpv_set_ontop(v: bool) {
+    unsafe { set_flag(c"ontop", v) };
+}
 pub fn jfn_mpv_toggle_fullscreen() {
     cmd(&[c"cycle", c"fullscreen"]);
 }

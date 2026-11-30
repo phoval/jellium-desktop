@@ -1411,6 +1411,9 @@ pub(crate) fn apply_startup_window_mode() {
     if APPLIED.swap(true, std::sync::atomic::Ordering::AcqRel) {
         return;
     }
+    if jfn_config::always_on_top() && plat().always_on_top_supported() {
+        plat().set_always_on_top(true);
+    }
     match jfn_config::startup_window_mode() {
         jfn_config::StartupWindowMode::Fullscreen => plat().set_fullscreen(true),
         jfn_config::StartupWindowMode::Maximized => {
