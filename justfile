@@ -48,7 +48,7 @@ test: build
 # Run the web bridge and device profile regressions (requires Node.js)
 [group('test')]
 test-js:
-    node --test src/web/input-plugin.test.js src/web/tests/device-profile.test.cjs src/web/tests/native-shim.test.mjs
+    node --test src/web/input-plugin.test.js src/web/tests/device-profile.test.cjs src/web/tests/native-shim.test.mjs src/web/tests/mpv-player.test.cjs
 
 # Format workspace
 [group('lint')]

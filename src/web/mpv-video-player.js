@@ -68,6 +68,8 @@
             this._timeUpdated = false;
             this._currentPlayOptions = undefined;
             this._endedPending = false;
+            this._embeddedSubCount = 0;
+            this._externalSubTracks = new Map();
 
             // Support jellyfin-web v10.10.7
             this._currentAspectRatio = undefined;
@@ -168,12 +170,18 @@
                 }
             }
 
+            this._embeddedSubCount = options.playMethod === 'Transcode'
+                ? 0
+                : streams.filter(s => s.Type === 'Subtitle' && !s.IsExternal).length;
+            this._externalSubTracks = new Map();
+
             let subParam = MpvPlayerBase.TRACK_DISABLE;
             let externalSubUrl = null;
             if (defaultSubIdx >= 0) {
                 const subStream = getStreamByIndex(streams, defaultSubIdx);
                 if (subStream && subStream.DeliveryMethod === 'External' && subStream.DeliveryUrl) {
                     externalSubUrl = subStream.DeliveryUrl;
+                    this._externalSubTracks.set(externalSubUrl, this._embeddedSubCount + 1);
                 } else {
                     const relIdx = getRelativeIndexByType(streams, defaultSubIdx, 'Subtitle');
                     subParam = relIdx != null ? relIdx : MpvPlayerBase.TRACK_DISABLE;
@@ -195,6 +203,13 @@
             const streams = this._currentPlayOptions?.mediaSource?.MediaStreams || [];
             const stream = getStreamByIndex(streams, index);
             if (stream && stream.DeliveryMethod === 'External' && stream.DeliveryUrl) {
+                const existingId = this._externalSubTracks.get(stream.DeliveryUrl);
+                if (existingId != null) {
+                    window.api.player.setSubtitleStream(existingId);
+                    return;
+                }
+                const nextId = this._embeddedSubCount + this._externalSubTracks.size + 1;
+                this._externalSubTracks.set(stream.DeliveryUrl, nextId);
                 window.api.player.addSubtitleStream(stream.DeliveryUrl);
                 return;
             }
