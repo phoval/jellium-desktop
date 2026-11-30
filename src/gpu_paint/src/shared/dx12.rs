@@ -23,11 +23,9 @@ pub(crate) fn adapter_luid(adapter: &wgpu::Adapter) -> Option<ProducerId> {
 }
 
 pub(crate) fn adapter_matches(adapter: &wgpu::Adapter, want: ProducerId) -> bool {
-    let luid = unsafe { adapter.as_hal::<dx12::Api>() }
-        .and_then(|hal| unsafe { hal.raw_adapter().GetDesc1() }.ok())
-        .map(|desc| pack_luid(desc.AdapterLuid));
+    let luid = adapter_luid(adapter);
     tracing::info!(
-        "gpu_paint: candidate adapter LUID {luid:#018x?} (want {want:#018x})",
+        "gpu_paint [overlay-d3d12]: candidate adapter LUID {luid:#018x?} (want {want:#018x})",
         luid = luid,
     );
     luid == Some(want)
@@ -35,6 +33,43 @@ pub(crate) fn adapter_matches(adapter: &wgpu::Adapter, want: ProducerId) -> bool
 
 const fn pack_luid(luid: LUID) -> ProducerId {
     ((luid.HighPart as i64) << 32) | (luid.LowPart as i64)
+}
+
+/// Unpacks a packed [`ProducerId`] into `(HighPart, LowPart)` matching
+/// `LUID` and Chromium's `--use-adapter-luid=<high>,<low>` switch format.
+pub const fn unpack_luid(luid: ProducerId) -> (i32, u32) {
+    ((luid >> 32) as i32, luid as u32)
+}
+
+/// Formats a packed [`ProducerId`] for Chromium's `--use-adapter-luid` switch.
+pub fn format_luid_switch(luid: ProducerId) -> String {
+    let (high, low) = unpack_luid(luid);
+    format!("{high},{low}")
+}
+
+/// Returns `true` when `hr` is a DXGI/D3D12 device-removal status code rather
+/// than a per-resource or per-handle rejection.
+pub const fn is_device_removed_hresult(hr: windows::core::HRESULT) -> bool {
+    matches!(
+        hr.0 as u32,
+        0x887A_0005 // DXGI_ERROR_DEVICE_REMOVED
+        | 0x887A_0006 // DXGI_ERROR_DEVICE_HUNG
+        | 0x887A_0007 // DXGI_ERROR_DEVICE_RESET
+        | 0x887A_0020 // DXGI_ERROR_DRIVER_INTERNAL_ERROR
+    )
+}
+
+/// Queries the underlying `ID3D12Device::GetDeviceRemovedReason` to determine
+/// whether the D3D12 device has entered the removed state.
+pub(crate) fn poll_device_removed_reason(device: &wgpu::Device) -> Option<String> {
+    let hal_device = unsafe { device.as_hal::<dx12::Api>() }?;
+    match unsafe { hal_device.raw_device().GetDeviceRemovedReason() } {
+        Ok(()) => None,
+        Err(e) => Some(format!(
+            "ID3D12Device::GetDeviceRemovedReason={:#010x} ({e})",
+            e.code().0
+        )),
+    }
 }
 
 /// D3D12 can always open a shared handle; whether the *frame* opens is a
@@ -92,7 +127,30 @@ impl Importer {
                 .OpenSharedHandle(HANDLE(handle), &mut resource)
         }
         .map_err(|e| {
-            tracing::warn!("gpu_paint: OpenSharedHandle failed: {e:?}");
+            let coded = frame.coded();
+            let removed_reason = poll_device_removed_reason(device).or_else(|| {
+                is_device_removed_hresult(e.code()).then(|| {
+                    format!(
+                        "OpenSharedHandle returned device-removed hr={:#010x} ({e})",
+                        e.code().0
+                    )
+                })
+            });
+            if let Some(reason) = removed_reason {
+                tracing::error!(
+                    "gpu_paint [cef-shared-import]: D3D12 device lost during OpenSharedHandle (handle={handle:?}, coded={}x{}, hr={:#010x}): {reason}",
+                    coded.w,
+                    coded.h,
+                    e.code().0,
+                );
+                return ImportFailed::device_lost("OpenSharedHandle", reason);
+            }
+            tracing::warn!(
+                "gpu_paint [cef-shared-import]: D3D12 OpenSharedHandle failed (handle={handle:?}, coded={}x{}, hr={:#010x}): {e:?}",
+                coded.w,
+                coded.h,
+                e.code().0,
+            );
             ImportFailed("OpenSharedHandle")
         })?;
         let resource = resource.ok_or(ImportFailed("OpenSharedHandle returned null"))?;
@@ -101,7 +159,12 @@ impl Importer {
         // describes the frame, not necessarily this allocation.
         let desc = unsafe { resource.GetDesc() };
         let format = wgpu_format(desc.Format).ok_or_else(|| {
-            tracing::warn!("gpu_paint: shared texture format {:?}", desc.Format);
+            tracing::warn!(
+                "gpu_paint [cef-shared-import]: unsupported shared texture format {:?} (width={}, height={})",
+                desc.Format,
+                desc.Width,
+                desc.Height,
+            );
             ImportFailed("unsupported shared format")
         })?;
         let width = u32::try_from(desc.Width).map_err(|_| ImportFailed("resource too wide"))?;
@@ -127,7 +190,9 @@ impl Importer {
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
                 },
-                wgpu::TextureUses::UNINITIALIZED,
+                // Shared resources cross D3D devices in COMMON, which the
+                // DX12 backend also uses for PRESENT.
+                wgpu::TextureUses::PRESENT,
             )
         };
         Ok(Imported {
@@ -156,4 +221,53 @@ pub(crate) fn acquire_barrier(
     _encoder: &mut wgpu::CommandEncoder,
     _image: u64,
 ) {
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT;
+
+    #[test]
+    fn luid_roundtrips_high_and_low_parts_into_chromium_switch() {
+        let luid = LUID {
+            LowPart: 0x89ab_cdef,
+            HighPart: -42,
+        };
+        let packed = pack_luid(luid);
+        assert_eq!(unpack_luid(packed), (-42, 0x89ab_cdef));
+        assert_eq!(format_luid_switch(packed), "-42,2309737967");
+    }
+
+    #[test]
+    fn shared_texture_format_accepts_bgra8_and_rgba8_only() {
+        assert_eq!(
+            wgpu_format(DXGI_FORMAT_B8G8R8A8_UNORM),
+            Some(wgpu::TextureFormat::Bgra8Unorm)
+        );
+        assert_eq!(
+            wgpu_format(DXGI_FORMAT_R8G8B8A8_UNORM),
+            Some(wgpu::TextureFormat::Rgba8Unorm)
+        );
+        assert_eq!(wgpu_format(DXGI_FORMAT_R16G16B16A16_FLOAT), None);
+    }
+
+    #[test]
+    fn device_removed_hresult_recognizes_dxgi_removal_codes() {
+        assert!(is_device_removed_hresult(windows::core::HRESULT(
+            0x887A_0005_u32 as i32
+        )));
+        assert!(is_device_removed_hresult(windows::core::HRESULT(
+            0x887A_0006_u32 as i32
+        )));
+        assert!(is_device_removed_hresult(windows::core::HRESULT(
+            0x887A_0007_u32 as i32
+        )));
+        assert!(is_device_removed_hresult(windows::core::HRESULT(
+            0x887A_0020_u32 as i32
+        )));
+        assert!(!is_device_removed_hresult(windows::core::HRESULT(
+            0x8007_0057_u32 as i32
+        )));
+    }
 }

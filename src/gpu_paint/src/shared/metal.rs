@@ -142,7 +142,8 @@ impl Importer {
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
                 },
-                wgpu::TextureUses::UNINITIALIZED,
+                // IOSurface already contains CEF's pixels and is shader-readable.
+                wgpu::TextureUses::RESOURCE,
             )
         };
         self.cached = Some(Cached {
