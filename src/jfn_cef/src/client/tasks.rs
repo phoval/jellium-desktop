@@ -73,6 +73,37 @@ pub(super) fn post_paste_js(inner: Arc<Inner>, text: String) -> Result<(), UiTas
 }
 
 wrap_task! {
+    struct ZoomTask {
+        inner: Arc<Inner>,
+        command: cef::ZoomCommand,
+    }
+    impl Task {
+        fn execute(&self) {
+            self.inner.session.dispatch(|| {
+                let Some(host) = self.inner.host() else {
+                    return;
+                };
+                use cef::ImplBrowserHost;
+                if host.can_zoom(self.command) != 0 {
+                    host.zoom(self.command);
+                }
+            });
+        }
+    }
+}
+
+/// `BrowserHost::zoom` is UI-thread-only; wheel input arrives off TID_UI.
+pub(super) fn post_zoom(
+    inner: Arc<Inner>,
+    command: cef::ZoomCommand,
+) -> Result<(), UiTaskRejected> {
+    let session = Arc::clone(&inner.session);
+    session
+        .dispatch(|| post_ui(&mut ZoomTask::new(inner, command)))
+        .unwrap_or(Ok(()))
+}
+
+wrap_task! {
     struct CloseTask {
         inner: Arc<Inner>,
         delivered: Sender<()>,
