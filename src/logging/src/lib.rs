@@ -386,14 +386,35 @@ fn filter_is_trace(filter: &EnvFilter) -> bool {
     filter.max_level_hint() == Some(LevelFilter::TRACE)
 }
 
+/// Normalize user-facing filter aliases before handing to `tracing_subscriber::EnvFilter`.
+/// In particular, the settings UI saves `"verbose"`, which `EnvFilter` would
+/// otherwise parse as a crate/target name rather than `trace` (#502).
+fn normalize_filter(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "info".to_string();
+    }
+    trimmed
+        .split(',')
+        .map(|part| {
+            let part = part.trim();
+            if part.eq_ignore_ascii_case("verbose") {
+                "trace".to_string()
+            } else if let Some((target, level)) = part.split_once('=')
+                && level.trim().eq_ignore_ascii_case("verbose")
+            {
+                format!("{}=trace", target.trim())
+            } else {
+                part.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 pub fn jfn_log_init(path: &str, filter: &str) {
     let path_str = path.to_string();
-    let filter_str_raw = filter.to_string();
-    let filter_str = if filter_str_raw.trim().is_empty() {
-        "info".to_string()
-    } else {
-        filter_str_raw
-    };
+    let filter_str = normalize_filter(filter);
 
     // Bail early on second init: dispatcher is already installed and the
     // capture pipe / guards live in STATE. Mirrors prior behavior.
@@ -880,6 +901,22 @@ mod tests {
             let (open, _) = ansi_for(&l);
             assert!(open.starts_with("\x1b["), "missing ANSI escape: {open:?}");
             assert!(seen.insert(open), "duplicate color for {l:?}");
+        }
+    }
+
+    #[test]
+    fn normalize_filter_maps_verbose_to_trace() {
+        assert_eq!(normalize_filter(""), "info");
+        assert_eq!(normalize_filter("   "), "info");
+        assert_eq!(normalize_filter("verbose"), "trace");
+        assert_eq!(normalize_filter("VERBOSE"), "trace");
+        assert_eq!(normalize_filter("mpv=verbose,debug"), "mpv=trace,debug");
+        assert_eq!(normalize_filter("warn"), "warn");
+
+        let parsed = EnvFilter::try_new(normalize_filter("verbose"));
+        assert!(parsed.is_ok());
+        if let Ok(env) = parsed {
+            assert!(filter_is_trace(&env));
         }
     }
 }
