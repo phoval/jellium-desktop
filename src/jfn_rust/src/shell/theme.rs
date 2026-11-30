@@ -51,7 +51,7 @@ pub const BACKGROUND: Color = rgb(0x10, 0x10, 0x10);
 
 /// The bundled family, named rather than left to `Family::SansSerif` — which
 /// cosmic-text resolves against the system database. Every widget the shell
-/// overlay builds takes it as [`iced_core::renderer::Settings::default_font`],
+/// overlay builds takes it as [`iced_core::renderer::Settings::font`],
 /// so it is the overlay's `Font::DEFAULT` in the only sense that governs what
 /// is drawn.
 pub const FONT: iced_core::Font = iced_core::Font::new("Noto Sans");

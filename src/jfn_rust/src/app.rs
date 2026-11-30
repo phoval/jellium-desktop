@@ -264,6 +264,7 @@ fn init_mpv_handle(opts: MpvInitOptions<'_>) -> *mut jfn_mpv::sys::mpv_handle {
         None => jfn_mpv::boot::BootScreen::Default,
     };
     let hwdec_c = cs(opts.hwdec.as_str());
+    let gpu_api_c = opts.hwdec.gpu_api().map(cs);
     let user_agent_c = cs(&format!("JelliumDesktop/{}", APP_VERSION_FULL));
     let passthrough_c = cs(opts.audio_passthrough);
     let channels_c = cs(opts.audio_channels);
@@ -271,6 +272,7 @@ fn init_mpv_handle(opts: MpvInitOptions<'_>) -> *mut jfn_mpv::sys::mpv_handle {
     let boot = jfn_mpv::boot::JfnMpvBoot {
         display_backend: opts.backend_byte,
         hwdec: hwdec_c.as_ptr(),
+        gpu_api: gpu_api_c.as_ref().map_or(ptr::null(), |c| c.as_ptr()),
         user_agent: user_agent_c.as_ptr(),
         audio_passthrough: if opts.audio_passthrough.is_empty() {
             ptr::null()
@@ -359,13 +361,18 @@ fn publish_device_profile(mpv_raw: *mut jfn_mpv::sys::mpv_handle) {
             },
         })
         .collect();
-    let force = jfn_config::force_transcoding();
+    crate::shell::settings::set_supported_video_codecs(decoders.iter().filter_map(|codec| {
+        matches!(codec.kind, jfn_jellyfin::MediaKind::Video).then_some(codec.name.as_str())
+    }));
+    // Keep the injected base profile complete so the settings UI can show
+    // every decoder supported by this device. Force transcoding and per-codec
+    // exclusions are applied dynamically by native-shim.js.
     let profile = jfn_jellyfin::build_device_profile(
         &decoders,
         &caps.demuxers,
         "Jellium Desktop",
         APP_VERSION_FULL,
-        force,
+        false,
     );
     tracing::info!(target: "Main", "Device profile: {profile}");
     unsafe {
@@ -1128,8 +1135,13 @@ fn run_app(
         return EXIT_FAILURE;
     };
     let mut resources = resources.with_mpv(mpv);
-    tracing::info!(target: "Main",
-        "[FLOW] mpv handle initialized in {} ms", mpv_started.elapsed().as_millis());
+    tracing::info!(
+        target: "Main",
+        "[FLOW] mpv handle initialized in {} ms ([mpv-video-decode] hwdec={} gpu-api={}; mpv decode is independent of [cef-angle] and [overlay-d3d12])",
+        mpv_started.elapsed().as_millis(),
+        opts.hwdec.as_str(),
+        opts.hwdec.gpu_api().unwrap_or("auto"),
+    );
 
     if !jfn_playback::ingest_driver::jfn_playback_observe_mpv_properties(backend_byte) {
         tracing::error!(target: "Main", "observe_mpv_properties failed");

@@ -483,7 +483,7 @@ impl<Message: Clone> SelectOverlay<'_, Message> {
     /// [`Operation::scrollable`]. The menu owns its layout; this is the one
     /// way it is read from outside.
     fn list_bounds(&mut self, renderer: &Renderer) -> Option<Rectangle> {
-        let mut probe = ListBounds(None);
+        let mut probe = MenuBounds(None);
         self.content.as_overlay_mut().operate(renderer, &mut probe);
         probe.0
     }
@@ -513,9 +513,10 @@ impl<Message: Clone> SelectOverlay<'_, Message> {
 }
 
 /// The bounds of the first scrollable a widget tree reports.
-struct ListBounds(Option<Rectangle>);
+#[derive(Default)]
+struct MenuBounds(Option<Rectangle>);
 
-impl Operation for ListBounds {
+impl Operation for MenuBounds {
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
         operate(self);
     }
@@ -524,12 +525,12 @@ impl Operation for ListBounds {
         &mut self,
         _id: Option<&Id>,
         bounds: Rectangle,
-        _content: Size,
-        _translation: Vector,
+        content: Size,
+        translation: Vector,
         _state: &mut dyn Scrollable,
     ) {
         if self.0.is_none() {
-            self.0 = Some(bounds);
+            self.0 = Some(Rectangle::new(bounds.position() - translation, content));
         }
     }
 }
@@ -935,6 +936,22 @@ mod tests {
             select_command(true, highlight, 3, &Key::Named(Named::Enter)),
             SelectCommand::Commit(highlight)
         );
+    }
+
+    #[test]
+    fn select_highlight_uses_the_menu_content_after_scrolling() {
+        let mut menu = MenuBounds::default();
+        let mut scroll = Scroll::default();
+        menu.scrollable(
+            None,
+            Rectangle::new(Point::new(10.0, 60.0), Size::new(90.0, 40.0)),
+            Size::new(90.0, 120.0),
+            Vector::new(0.0, 40.0),
+            &mut scroll,
+        );
+
+        let bounds = menu.0.expect("menu content bounds");
+        assert_eq!(highlight_point(bounds, 6, 2), Point::new(55.0, 70.0));
     }
 
     #[test]

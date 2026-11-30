@@ -1,6 +1,6 @@
 //! Hwdec mode policy: which mpv hardware-decode backends each OS offers.
 
-pub const HWDEC_DEFAULT: &str = "no";
+pub const HWDEC_DEFAULT: &str = "auto";
 
 #[expect(
     dead_code,
@@ -22,7 +22,7 @@ const CURRENT_OS: TargetOs = TargetOs::Macos;
 pub fn hwdec_options() -> &'static [&'static str] {
     match CURRENT_OS {
         TargetOs::Linux => &["auto", "no", "vaapi", "nvdec", "vulkan"],
-        TargetOs::Windows => &["auto", "no", "d3d11va", "nvdec", "vulkan"],
+        TargetOs::Windows => &["auto", "no", "d3d11va", "d3d12va", "nvdec", "vulkan"],
         TargetOs::Macos => &["auto", "no", "videotoolbox", "vulkan"],
     }
 }
@@ -35,6 +35,16 @@ impl Hwdec {
     /// The mpv `hwdec` option value.
     pub fn as_str(self) -> &'static str {
         self.0
+    }
+
+    /// The mpv `gpu-api` this mode's interop needs, when mpv's own GPU API
+    /// probe would not pick it.
+    ///
+    /// On Windows mpv uses Direct3D 11 as the default GPU context, which
+    /// integrates with DirectComposition and avoids crashing in vendor Vulkan
+    /// swapchain drivers.
+    pub fn gpu_api(self) -> Option<&'static str> {
+        None
     }
 }
 
@@ -52,11 +62,21 @@ impl serde::Serialize for Hwdec {
 
 impl<'de> serde::Deserialize<'de> for Hwdec {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        // Owned, not borrowed: settings.json is read through `lenient`,
-        // which hands over an owned `serde_json::Value`, and a borrowed
-        // `&str` cannot come out of one, so every saved mode was dropped.
-        let value = String::deserialize(deserializer)?;
-        value.parse().map_err(serde::de::Error::custom)
+        struct HwdecVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for HwdecVisitor {
+            type Value = Hwdec;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a hardware-decode mode this OS offers")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                v.parse().map_err(serde::de::Error::custom)
+            }
+        }
+
+        deserializer.deserialize_str(HwdecVisitor)
     }
 }
 
@@ -94,11 +114,19 @@ mod tests {
         assert_eq!(HWDEC_DEFAULT.parse::<Hwdec>().ok(), Some(Hwdec::default()));
     }
 
-    /// mpv's documented `--hwdec` default: "no: always use software decoding
-    /// (default)". The settings view shows this value for an unset setting.
+    /// Jellium automatically selects a supported hardware decoder unless the
+    /// user explicitly chooses software decoding or a particular backend.
     #[test]
-    fn default_is_mpv_software_decoding() {
-        assert_eq!(Hwdec::default().as_str(), "no");
+    fn default_is_automatic_hardware_detection() {
+        assert_eq!(Hwdec::default().as_str(), "auto");
+    }
+
+    #[test]
+    fn default_gpu_api_is_unpinned() {
+        for option in hwdec_options() {
+            let hwdec: Hwdec = option.parse().unwrap();
+            assert_eq!(hwdec.gpu_api(), None, "{option}");
+        }
     }
 
     #[test]

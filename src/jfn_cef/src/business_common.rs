@@ -48,8 +48,30 @@ pub(crate) fn apply_setting_value(_section: &str, key: &str, value: Option<&str>
         return;
     };
     match key {
-        "hwdec" => match value.parse() {
-            Ok(hwdec) => jfn_config::set_hwdec(hwdec),
+        "hwdec" => match value.parse::<jfn_config::Hwdec>() {
+            Ok(hwdec) => {
+                jfn_config::set_hwdec(hwdec);
+                let outcome = jfn_mpv::api::jfn_mpv_apply_hwdec(hwdec.as_str(), hwdec.gpu_api());
+                jfn_logging::log(
+                    jfn_logging::Category::Cef,
+                    jfn_logging::Level::Info,
+                    &format!(
+                        "Setting {_section}.{key}={} gpu-api={}: {outcome:?}",
+                        hwdec.as_str(),
+                        hwdec.gpu_api().unwrap_or("auto"),
+                    ),
+                );
+                if outcome == jfn_mpv::api::HwdecApply::RestartRequired {
+                    jfn_logging::log(
+                        jfn_logging::Category::Cef,
+                        jfn_logging::Level::Warn,
+                        &format!(
+                            "Hardware decoding mode '{}' requires restarting Jellium Desktop to switch GPU context",
+                            hwdec.as_str()
+                        ),
+                    );
+                }
+            }
             Err(e) => jfn_logging::log(
                 jfn_logging::Category::Cef,
                 jfn_logging::Level::Warn,
@@ -63,6 +85,14 @@ pub(crate) fn apply_setting_value(_section: &str, key: &str, value: Option<&str>
         "hideScrollbar" => jfn_config::set_hide_scrollbar(value == "true"),
         "logLevel" => jfn_config::set_log_level(value),
         "forceTranscoding" => jfn_config::set_force_transcoding(value == "true"),
+        "disabledVideoCodecs" => match serde_json::from_str::<Vec<String>>(value) {
+            Ok(codecs) => jfn_config::set_disabled_video_codecs(codecs),
+            Err(e) => jfn_logging::log(
+                jfn_logging::Category::Cef,
+                jfn_logging::Level::Warn,
+                &format!("Ignoring setting {_section}.{key}: {e}"),
+            ),
+        },
         "deviceName" => {
             jfn_config::set_device_name(value, &jfn_config::default_device_name());
         }
