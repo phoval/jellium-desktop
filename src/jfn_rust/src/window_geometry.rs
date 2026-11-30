@@ -38,7 +38,20 @@ impl WindowGeometryController {
     /// Resolve saved config into typed boot geometry, sourcing the display
     /// scale + clamp from the platform.
     pub fn boot(&self) -> Result<BootGeometry, BootGeometryError> {
-        let g = jfn_config::window_geometry();
+        let mut g = jfn_config::window_geometry();
+        match jfn_config::startup_window_mode() {
+            jfn_config::StartupWindowMode::Remember => {}
+            // Explicit startup modes override the previous session's maximized
+            // flag. For mpv-owned windows (Windows/X11/macOS), maximize is
+            // applied after readiness rather than during VO creation.
+            jfn_config::StartupWindowMode::Maximized => {
+                g.maximized =
+                    matches!(plat().window_owner(), jfn_platform_abi::WindowOwner::App(_));
+            }
+            jfn_config::StartupWindowMode::Windowed | jfn_config::StartupWindowMode::Fullscreen => {
+                g.maximized = false;
+            }
+        }
         let scale = plat().display_scale(g.placement.as_ref().map(WindowPlacement::position));
         resolve_boot(g, scale, |w| plat().clamp_window_geometry(w))
     }

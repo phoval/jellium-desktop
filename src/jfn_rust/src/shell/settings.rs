@@ -39,6 +39,7 @@ static SUPPORTED_VIDEO_CODECS: OnceLock<Vec<String>> = OnceLock::new();
 pub(crate) fn set_supported_video_codecs<'a>(codecs: impl Iterator<Item = &'a str>) {
     SUPPORTED_VIDEO_CODECS.get_or_init(|| codecs.map(str::to_owned).collect());
 }
+pub const STARTUP_MODE_CONTROL: Id = Id::new("shell-settings-startup-mode");
 pub const WINDOW_DECORATION_CONTROL: Id = Id::new("shell-settings-window-decoration");
 pub const TRANSPARENT_TITLEBAR_CONTROL: Id = Id::new("shell-settings-transparent-titlebar");
 pub const HIDE_SCROLLBAR_CONTROL: Id = Id::new("shell-settings-hide-scrollbar");
@@ -63,6 +64,7 @@ pub const SECTION_TITLES: [&str; 6] = [
 #[derive(Clone, Debug)]
 pub enum Message {
     HardwareDecodingChanged(String),
+    StartupWindowModeChanged(jfn_config::StartupWindowMode),
     AudioPassthroughEdited(String),
     CommitAudioPassthrough,
     ExclusiveAudioOutputChanged(bool),
@@ -93,6 +95,8 @@ pub struct Settings {
     pub device_name_default: String,
     server_available: bool,
     decoration_options: Vec<Option<WindowDecorations>>,
+    startup_modes: Vec<jfn_config::StartupWindowMode>,
+    initial_startup_window_mode: jfn_config::StartupWindowMode,
     initial_decorations: Option<WindowDecorations>,
     initial_transparent_titlebar: bool,
     initial_hide_scrollbar: bool,
@@ -107,6 +111,8 @@ impl Default for Settings {
 
 impl Settings {
     pub fn new() -> Self {
+        let startup_modes =
+            startup_modes(jfn_platform_abi::try_lease().map(|lease| lease.platform().display()));
         let decoration_options = jfn_platform_abi::try_lease().map_or_else(Vec::new, |lease| {
             let platform = lease.platform();
             decoration_options(
@@ -120,6 +126,8 @@ impl Settings {
             device_name_default: jfn_config::default_device_name(),
             server_available: !jfn_config::server_url().is_empty(),
             decoration_options,
+            startup_modes,
+            initial_startup_window_mode: jfn_config::startup_window_mode(),
             initial_decorations: jfn_config::configured_window_decorations(),
             initial_transparent_titlebar: jfn_config::transparent_titlebar(),
             initial_hide_scrollbar: jfn_config::hide_scrollbar(),
@@ -216,7 +224,27 @@ impl Settings {
         ]
         .spacing(22);
 
-        let mut advanced = column![].spacing(16);
+        let startup_mode_notice = (jfn_config::startup_window_mode()
+            != self.initial_startup_window_mode)
+            .then_some("Restart required to apply startup window mode.");
+        let mut advanced = column![self.selection_with_notice(
+            "Startup Window Mode",
+            controls::select(
+                STARTUP_MODE_CONTROL,
+                jfn_config::startup_window_mode(),
+                self.startup_modes.clone(),
+                |mode: &jfn_config::StartupWindowMode| match mode {
+                    jfn_config::StartupWindowMode::Remember => "Remember last state".to_owned(),
+                    jfn_config::StartupWindowMode::Windowed => "Open windowed".to_owned(),
+                    jfn_config::StartupWindowMode::Maximized => "Open maximized".to_owned(),
+                    jfn_config::StartupWindowMode::Fullscreen => "Open fullscreen".to_owned(),
+                },
+                Message::StartupWindowModeChanged,
+            ),
+            "How the window opens on the saved display. Requires restart.",
+            startup_mode_notice,
+        )]
+        .spacing(16);
         if !self.decoration_options.is_empty() {
             let dec_notice = (jfn_config::configured_window_decorations()
                 != self.initial_decorations)
@@ -356,6 +384,7 @@ impl Settings {
 
     pub fn update(&mut self, message: Message) -> Outcome {
         match message {
+            Message::StartupWindowModeChanged(value) => jfn_config::set_startup_window_mode(value),
             Message::HardwareDecodingChanged(value) => {
                 if let Ok(hwdec) = value.parse::<jfn_config::Hwdec>() {
                     jfn_config::set_hwdec(hwdec);
@@ -435,6 +464,7 @@ impl Settings {
 
     pub fn restart_pending(&self) -> bool {
         self.hwdec_restart_pending()
+            || jfn_config::startup_window_mode() != self.initial_startup_window_mode
             || jfn_config::configured_window_decorations() != self.initial_decorations
             || jfn_config::transparent_titlebar() != self.initial_transparent_titlebar
             || jfn_config::hide_scrollbar() != self.initial_hide_scrollbar
@@ -449,6 +479,8 @@ impl Settings {
             device_name_default: "host".to_owned(),
             server_available: false,
             decoration_options: Vec::new(),
+            startup_modes: startup_modes(None),
+            initial_startup_window_mode: jfn_config::startup_window_mode(),
             initial_decorations: jfn_config::configured_window_decorations(),
             initial_transparent_titlebar: jfn_config::transparent_titlebar(),
             initial_hide_scrollbar: jfn_config::hide_scrollbar(),
@@ -569,6 +601,18 @@ fn decoration_options(
         .collect()
 }
 
+/// Maximized is not a distinct state on macOS (zoom) or Wayland, so it is
+/// offered only where the window manager has one.
+fn startup_modes(display: Option<DisplayBackend>) -> Vec<jfn_config::StartupWindowMode> {
+    use jfn_config::StartupWindowMode::{Fullscreen, Maximized, Remember, Windowed};
+    match display {
+        Some(DisplayBackend::MacOS | DisplayBackend::Wayland) => {
+            vec![Remember, Windowed, Fullscreen]
+        }
+        _ => vec![Remember, Windowed, Maximized, Fullscreen],
+    }
+}
+
 fn transparent_titlebar_visible(display: DisplayBackend) -> bool {
     display == DisplayBackend::MacOS
 }
@@ -581,6 +625,7 @@ fn control_order(display: DisplayBackend, decorations: bool, server: bool) -> Ve
         EXCLUSIVE_AUDIO_CONTROL,
         CHANNEL_LAYOUT_CONTROL,
         FORCE_TRANSCODE_CONTROL,
+        STARTUP_MODE_CONTROL,
     ];
     if decorations {
         ids.push(WINDOW_DECORATION_CONTROL);
@@ -699,6 +744,18 @@ mod tests {
 
     #[test]
     fn transparent_titlebar_is_macos_only() {
+        assert!(
+            !startup_modes(Some(DisplayBackend::MacOS))
+                .contains(&jfn_config::StartupWindowMode::Maximized)
+        );
+        assert!(
+            !startup_modes(Some(DisplayBackend::Wayland))
+                .contains(&jfn_config::StartupWindowMode::Maximized)
+        );
+        assert!(
+            startup_modes(Some(DisplayBackend::Windows))
+                .contains(&jfn_config::StartupWindowMode::Maximized)
+        );
         assert!(transparent_titlebar_visible(DisplayBackend::MacOS));
         assert!(!transparent_titlebar_visible(DisplayBackend::Wayland));
         assert!(!transparent_titlebar_visible(DisplayBackend::X11));
@@ -740,6 +797,7 @@ mod tests {
                 EXCLUSIVE_AUDIO_CONTROL,
                 CHANNEL_LAYOUT_CONTROL,
                 FORCE_TRANSCODE_CONTROL,
+                STARTUP_MODE_CONTROL,
                 WINDOW_DECORATION_CONTROL,
                 HIDE_SCROLLBAR_CONTROL,
                 DEVICE_NAME_FIELD,
@@ -757,6 +815,7 @@ mod tests {
                 EXCLUSIVE_AUDIO_CONTROL,
                 CHANNEL_LAYOUT_CONTROL,
                 FORCE_TRANSCODE_CONTROL,
+                STARTUP_MODE_CONTROL,
                 TRANSPARENT_TITLEBAR_CONTROL,
                 HIDE_SCROLLBAR_CONTROL,
                 DEVICE_NAME_FIELD,
