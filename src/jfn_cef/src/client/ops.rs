@@ -2,10 +2,12 @@
 
 use cef::{
     ImplBrowser, ImplBrowserHost, KeyEvent, MouseButtonType, MouseEvent, PointerType, TouchEvent,
-    TouchEventType, sys,
+    TouchEventType, ZoomCommand, sys,
 };
 use jfn_input::TouchPhase;
 use std::os::raw::c_int;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
 
 use super::Inner;
 
@@ -110,13 +112,18 @@ impl Inner {
     }
 
     pub(crate) fn send_mouse_wheel(
-        &self,
+        self: &Arc<Self>,
         x: c_int,
         y: c_int,
         modifiers: u32,
         dx: c_int,
         dy: c_int,
     ) {
+        // Ctrl/Cmd + wheel → page zoom. Must post to TID_UI: BrowserHost::zoom
+        // is UI-thread-only (unlike send_mouse_wheel_event, which CEF marshals).
+        if zoom_from_wheel(self, modifiers, dy) {
+            return;
+        }
         let Some(host) = self.host() else {
             return;
         };
@@ -153,4 +160,51 @@ impl Inner {
         };
         host.send_touch_event(Some(&ev));
     }
+}
+
+/// One standard wheel detent (Win32 `WHEEL_DELTA` and Wayland `axis_value120`).
+const WHEEL_DELTA: i32 = 120;
+
+fn zoom_from_wheel(inner: &Arc<Inner>, modifiers: u32, dy: c_int) -> bool {
+    use jfn_platform_abi::event_flags::{
+        EVENTFLAG_ALT_DOWN, EVENTFLAG_CONTROL_DOWN, EVENTFLAG_PRECISION_SCROLLING_DELTA,
+    };
+
+    static PRECISE_ACCUM: AtomicI32 = AtomicI32::new(0);
+
+    let action = jfn_platform_abi::try_lease()
+        .map(|p| p.display().action_modifier_flag())
+        .unwrap_or(EVENTFLAG_CONTROL_DOWN);
+    if (modifiers & action) == 0 || (modifiers & EVENTFLAG_ALT_DOWN) != 0 {
+        PRECISE_ACCUM.store(0, Ordering::Relaxed);
+        return false;
+    }
+    if dy == 0 {
+        return true;
+    }
+
+    let precise = (modifiers & EVENTFLAG_PRECISION_SCROLLING_DELTA) != 0;
+    if precise {
+        let mut accum = PRECISE_ACCUM.load(Ordering::Relaxed) + dy;
+        while accum >= WHEEL_DELTA {
+            let _ = super::tasks::post_zoom(Arc::clone(inner), ZoomCommand::IN);
+            accum -= WHEEL_DELTA;
+        }
+        while accum <= -WHEEL_DELTA {
+            let _ = super::tasks::post_zoom(Arc::clone(inner), ZoomCommand::OUT);
+            accum += WHEEL_DELTA;
+        }
+        PRECISE_ACCUM.store(accum, Ordering::Relaxed);
+    } else {
+        PRECISE_ACCUM.store(0, Ordering::Relaxed);
+        let _ = super::tasks::post_zoom(
+            Arc::clone(inner),
+            if dy > 0 {
+                ZoomCommand::IN
+            } else {
+                ZoomCommand::OUT
+            },
+        );
+    }
+    true
 }

@@ -497,7 +497,7 @@ impl Drop for WebOverlaySurface {
 /// Hold the dispatch gate through native input calls; a cloned client must not
 /// escape the gate and race native shutdown. Reentrant callbacks on the same
 /// thread may safely route another input operation while this gate is held.
-pub(crate) fn with_current_client<R>(f: impl FnOnce(&Inner) -> R) -> Option<R> {
+pub(crate) fn with_current_client<R>(f: impl FnOnce(&Arc<Inner>) -> R) -> Option<R> {
     let overlay = STARTED.lock().upgrade()?;
     overlay
         .session
