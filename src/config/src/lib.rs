@@ -24,10 +24,42 @@ pub struct JfnWindowGeometry {
     pub maximized: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StartupWindowMode {
+    #[default]
+    Remember,
+    Windowed,
+    Maximized,
+    Fullscreen,
+}
+
+impl StartupWindowMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Remember => "remember",
+            Self::Windowed => "windowed",
+            Self::Maximized => "maximized",
+            Self::Fullscreen => "fullscreen",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "remember" => Some(Self::Remember),
+            "windowed" => Some(Self::Windowed),
+            "maximized" => Some(Self::Maximized),
+            "fullscreen" => Some(Self::Fullscreen),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct SettingsData {
     server_url: String,
     hwdec: Hwdec,
+    startup_window_mode: StartupWindowMode,
     audio_passthrough: String,
     audio_channels: String,
     log_level: String,
@@ -49,6 +81,7 @@ impl Default for SettingsData {
         Self {
             server_url: String::new(),
             hwdec: Hwdec::default(),
+            startup_window_mode: StartupWindowMode::default(),
             audio_passthrough: String::new(),
             audio_channels: String::new(),
             log_level: String::new(),
@@ -101,6 +134,9 @@ struct SettingsFile {
 
     #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     hwdec: Option<Hwdec>,
+
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    startup_window_mode: Option<StartupWindowMode>,
 
     #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     audio_passthrough: Option<String>,
@@ -188,6 +224,7 @@ where
 #[serde(rename_all = "camelCase")]
 struct CliSettings<'a> {
     hwdec: Hwdec,
+    startup_window_mode: StartupWindowMode,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     audio_passthrough: Option<&'a str>,
@@ -228,6 +265,9 @@ impl SettingsData {
         }
         if let Some(v) = file.hwdec {
             self.hwdec = v;
+        }
+        if let Some(v) = file.startup_window_mode {
+            self.startup_window_mode = v;
         }
         if let Some(v) = file.audio_passthrough {
             self.audio_passthrough = v;
@@ -327,6 +367,8 @@ impl SettingsData {
                 .map(|s| s.as_str().to_owned()),
             window_maximized: Some(self.window.maximized),
             hwdec: (self.hwdec != Hwdec::default()).then_some(self.hwdec),
+            startup_window_mode: (self.startup_window_mode != StartupWindowMode::default())
+                .then_some(self.startup_window_mode),
             audio_passthrough: (!self.audio_passthrough.is_empty())
                 .then(|| self.audio_passthrough.clone()),
             audio_exclusive: self.audio_exclusive.then_some(true),
@@ -354,6 +396,7 @@ impl SettingsData {
     fn cli_json(&self) -> String {
         let view = CliSettings {
             hwdec: self.hwdec,
+            startup_window_mode: self.startup_window_mode,
             audio_passthrough: (!self.audio_passthrough.is_empty())
                 .then_some(self.audio_passthrough.as_str()),
             audio_exclusive: self.audio_exclusive.then_some(true),
@@ -546,6 +589,14 @@ macro_rules! bool_accessors {
 }
 
 string_accessors!(server_url, set_server_url, server_url);
+
+pub fn startup_window_mode() -> StartupWindowMode {
+    state().lock().data.startup_window_mode
+}
+
+pub fn set_startup_window_mode(v: StartupWindowMode) {
+    state().lock().data.startup_window_mode = v;
+}
 
 pub fn hwdec() -> Hwdec {
     state().lock().data.hwdec
@@ -788,6 +839,7 @@ mod tests {
             hwdec: "no"
                 .parse()
                 .expect("software decoding is offered everywhere"),
+            startup_window_mode: super::StartupWindowMode::Maximized,
             audio_passthrough: "eac3".into(),
             audio_channels: "stereo".into(),
             log_level: "debug".into(),
@@ -825,6 +877,7 @@ mod tests {
                 "windowScreen",
                 "windowMaximized",
                 "hwdec",
+                "startupWindowMode",
                 "audioPassthrough",
                 "audioExclusive",
                 "audioChannels",
@@ -841,6 +894,38 @@ mod tests {
             ]
         );
         assert!(text.contains(r#""windowDecorations":"serverThemed""#));
+    }
+
+    #[test]
+    fn startup_window_mode_round_trips_and_ignores_invalid() {
+        for (wire, expected) in [
+            ("remember", super::StartupWindowMode::Remember),
+            ("windowed", super::StartupWindowMode::Windowed),
+            ("maximized", super::StartupWindowMode::Maximized),
+            ("fullscreen", super::StartupWindowMode::Fullscreen),
+        ] {
+            let json =
+                format!(r#"{{"startupWindowMode":"{wire}","serverUrl":"http://example.test"}}"#);
+            let data = loaded(&json);
+            assert_eq!(data.startup_window_mode, expected);
+            assert_eq!(data.server_url, "http://example.test");
+            let saved = serde_json::to_string(&data.to_file()).expect("serializes");
+            if expected == super::StartupWindowMode::Remember {
+                assert!(!saved.contains("startupWindowMode"));
+            } else {
+                assert!(saved.contains(&format!(r#""startupWindowMode":"{wire}""#)));
+            }
+            assert_eq!(loaded(&saved).startup_window_mode, expected);
+        }
+        for bad in [
+            r#"{"startupWindowMode":"unsupported","serverUrl":"http://example.test"}"#,
+            r#"{"startupWindowMode":17,"serverUrl":"http://example.test"}"#,
+            r#"{"startupWindowMode":null,"serverUrl":"http://example.test"}"#,
+        ] {
+            let data = loaded(bad);
+            assert_eq!(data.startup_window_mode, super::StartupWindowMode::Remember);
+            assert_eq!(data.server_url, "http://example.test");
+        }
     }
 
     #[test]
@@ -1024,6 +1109,7 @@ mod tests {
             keys(&text),
             [
                 "hwdec",
+                "startupWindowMode",
                 "transparentTitlebar",
                 "forceTranscoding",
                 "disabledVideoCodecs",
