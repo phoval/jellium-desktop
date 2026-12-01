@@ -119,6 +119,14 @@ jobs:
         run: |
           dev\windows\build_mpv_source.ps1 -Arch ${{ matrix.arch }} -MsysPath $env:MSYS2_ROOT
 
+      - name: Cache WiX Toolset
+        uses: actions/cache@v6
+        with:
+          path: |
+            build/installer/tools
+            ~/.wix/extensions
+          key: wix-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('dev/windows/installer/build_msi.ps1') }}
+
       - name: Build and package
         shell: cmd
         env:

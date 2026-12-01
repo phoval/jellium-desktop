@@ -5,7 +5,8 @@
   product's fixed identity: change it and upgrades stop chaining.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
-     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
 
   <?define ProductName = "Jellium Desktop" ?>
   <?define Manufacturer = "Jellium" ?>
@@ -51,7 +52,16 @@
     <Launch Condition="Installed OR NOT SAME_VERSION_DETECTED"
             Message="This version of [ProductName] is already installed. Use a higher build number for a rebuilt installer." />
 
-    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="$(var.CompressionLevel)" />
+
+    <!-- Ask any running instance to exit cleanly via WM_CLOSE before files are
+         replaced or removed, falling back to termination so upgrades never
+         trigger a Files-in-Use reboot prompt. -->
+    <util:CloseApplication Id="CloseJelliumDesktop"
+                           Target="jellium-desktop.exe"
+                           CloseMessage="yes"
+                           RebootPrompt="no"
+                           TerminateProcess="1" />
 
     <!-- Use the registry build number: VersionNT saturates at 603. Windows 10
          starts at build 10240; a VersionNT check alone also admits 8.1. -->
@@ -133,6 +143,9 @@
         <Exclude Files="$(var.StageDir)\jellium-desktop.exe" />
         <Exclude Files="$(var.StageDir)\**\*.pdb" />
         <Exclude Files="$(var.StageDir)\**\*.lib" />
+        <Exclude Files="$(var.StageDir)\**\*.exp" />
+        <Exclude Files="$(var.StageDir)\**\*.ilk" />
+        <Exclude Files="$(var.StageDir)\**\*.a" />
       </Files>
     </ComponentGroup>
 
@@ -157,7 +170,10 @@
                   Description="Desktop client for Jellyfin"
                   Target="[INSTALLFOLDER]jellium-desktop.exe"
                   WorkingDirectory="INSTALLFOLDER"
-                  Icon="JelliumIcon.ico" />
+                  Icon="JelliumIcon.ico">
+          <ShortcutProperty Key="System.AppUserModel.ID"
+                            Value="net.nullsum.JelliumDesktop" />
+        </Shortcut>
         <RegistryValue Root="HKCU"
                        Key="Software\$(var.Manufacturer)\$(var.ProductName)"
                        Name="StartMenuShortcut"

@@ -24,6 +24,9 @@ param(
 
     [switch]$Validate,
 
+    # Use fast MSZIP compression instead of LZX high (3-5x faster local builds).
+    [switch]$Fast,
+
     # Signs the executable before it is packed, then the .msi itself.
     # Without a thumbprint both steps are skipped.
     [string]$SignThumbprint,
@@ -348,7 +351,8 @@ Write-WizardBitmaps $IconFile $BannerBmp $DialogBmp
 $MsiPath = Join-Path $DistDir "JelliumDesktop-$FullVersion-windows-$Arch.msi"
 if (Test-Path -LiteralPath $MsiPath) { Remove-Item -LiteralPath $MsiPath -Force }
 
-Write-Host "Compiling installer (this compresses the whole CEF payload)..." -ForegroundColor Cyan
+$CompressionLevel = if ($Fast) { 'mszip' } else { 'high' }
+Write-Host "Compiling installer (compression: $CompressionLevel)..." -ForegroundColor Cyan
 & $script:Wix build `
     -arch $Arch `
     -ext WixToolset.UI.wixext `
@@ -357,6 +361,7 @@ Write-Host "Compiling installer (this compresses the whole CEF payload)..." -For
     -d "ProductVersion=$ProductVersion" `
     -d "FullVersion=$FullVersion" `
     -d "Scope=$Scope" `
+    -d "CompressionLevel=$CompressionLevel" `
     -d "IconFile=$IconFile" `
     -d "LicenseRtf=$LicenseRtf" `
     -d "BannerBmp=$BannerBmp" `
