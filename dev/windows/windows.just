@@ -13,7 +13,7 @@ deps:
 
 [group('build')]
 [windows]
-build: deps
+build:
     & 'dev/windows/build.ps1'
 
 [group('run')]
@@ -25,4 +25,10 @@ run *args: build
 [group('run')]
 [windows]
 run-mpv *args: build
-    & 'build/mpv-build/mpv.exe' {{args}}
+    $env:PATH = "$PWD/third_party/mpv-install/lib;$env:PATH"; & 'third_party/mpv/build/mpv.exe' {{args}}
+
+# Build Windows Installer package (.msi) into dist/
+[group('package')]
+[windows]
+msi *args: build
+    & 'dev/windows/installer/build_msi.ps1' {{args}}

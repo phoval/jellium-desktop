@@ -45,10 +45,10 @@ test: build
 test: build
     . 'dev/windows/env.ps1'; cargo test --manifest-path src/Cargo.toml --workspace
 
-# Run the JS unit tests (node only; not part of `just test`, which is cargo)
+# Run the web bridge and device profile regressions (requires Node.js)
 [group('test')]
 test-js:
-    node --test src/web/input-plugin.test.js
+    node --test src/web/input-plugin.test.js src/web/tests/device-profile.test.cjs
 
 # Format workspace
 [group('lint')]
