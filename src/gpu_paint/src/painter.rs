@@ -622,11 +622,14 @@ impl<'a> Surface<'a> {
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        let target_size = frame.texture.size();
+        let load = load_op_for_blit(viewport, target_size.width, target_size.height);
         // The acquire barrier must precede the render pass, in its own
         // command buffer: wgpu forbids mixing raw HAL encoding
         // (`as_hal_mut`) and normal wgpu encoding on one CommandEncoder.
+        // Both command buffers still go out in a single `queue.submit`.
         let gate = self.device.submit_gate.read();
-        if let Some(image) = external_image {
+        let acquire_cmd = external_image.map(|image| {
             let mut acquire_encoder =
                 self.device
                     .device
@@ -634,10 +637,8 @@ impl<'a> Surface<'a> {
                         label: Some("jfn_gpu_paint shared acquire enc"),
                     });
             crate::shared::acquire_barrier(&self.device.device, &mut acquire_encoder, image);
-            self.device
-                .queue
-                .submit(std::iter::once(acquire_encoder.finish()));
-        }
+            acquire_encoder.finish()
+        });
 
         let mut encoder =
             self.device
@@ -653,7 +654,7 @@ impl<'a> Surface<'a> {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        load,
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -674,7 +675,10 @@ impl<'a> Surface<'a> {
             }
             pass.draw(0..3, 0..1);
         }
-        self.device.queue.submit(std::iter::once(encoder.finish()));
+        let draw_cmd = encoder.finish();
+        self.device
+            .queue
+            .submit(acquire_cmd.into_iter().chain(std::iter::once(draw_cmd)));
         // The gate covers the submits alone: a FIFO present blocks until the
         // compositor releases the previous frame, and nothing may be forced to
         // wait behind it.
@@ -719,6 +723,33 @@ struct AcquiredFrame {
     /// The frame is usable but the swapchain no longer matches the surface;
     /// reconfigure after presenting.
     suboptimal: bool,
+}
+
+/// Choose the color attachment load op for the overlay blit pass.
+///
+/// The blit pipeline disables blending (`blend: None`), writes all color
+/// channels (`ColorWrites::ALL`), and draws a single full-viewport triangle.
+/// When the viewport covers the entire swapchain texture, every pixel is
+/// overwritten unconditionally, so `LoadOp::DontCare` avoids a redundant
+/// full-surface clear. Partial viewports (e.g. `FollowTarget` during resize)
+/// still clear to transparent so uncovered strips stay clean.
+fn load_op_for_blit(
+    viewport: Option<(f32, f32, f32, f32)>,
+    target_w: u32,
+    target_h: u32,
+) -> wgpu::LoadOp<wgpu::Color> {
+    let covers_entire_target = match viewport {
+        None => true,
+        Some((x, y, w, h)) => x == 0.0 && y == 0.0 && w == target_w as f32 && h == target_h as f32,
+    };
+    if covers_entire_target {
+        // SAFETY: `overlay.wgsl` draws a single triangle covering [0, 1]×[0, 1]
+        // across the full attachment with `blend: None` and `ColorWrites::ALL`,
+        // so every pixel is written before `StoreOp::Store` and never read.
+        wgpu::LoadOp::DontCare(unsafe { wgpu::LoadOpDontCare::enabled() })
+    } else {
+        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+    }
 }
 
 /// Whether the swapchain has to be configured.
@@ -1034,5 +1065,29 @@ mod tests {
     fn clip_rect_collapses_fully_off_frame() {
         assert_eq!(clip_rect(10, 0, 4, 4, 10, 10), (9, 0, 0, 4));
         assert_eq!(clip_rect(0, 10, 4, 4, 10, 10), (0, 9, 4, 0));
+    }
+
+    #[test]
+    fn load_op_skips_clear_only_when_viewport_covers_entire_target() {
+        assert!(matches!(
+            load_op_for_blit(None, 1920, 1080),
+            wgpu::LoadOp::DontCare(_)
+        ));
+        assert!(matches!(
+            load_op_for_blit(Some((0.0, 0.0, 1920.0, 1080.0)), 1920, 1080),
+            wgpu::LoadOp::DontCare(_)
+        ));
+        assert!(matches!(
+            load_op_for_blit(Some((0.0, 0.0, 1280.0, 720.0)), 1920, 1080),
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+        ));
+        assert!(matches!(
+            load_op_for_blit(Some((1.0, 0.0, 1920.0, 1080.0)), 1920, 1080),
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+        ));
+        assert!(matches!(
+            load_op_for_blit(Some((0.0, 0.0, 0.0, 0.0)), 1920, 1080),
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+        ));
     }
 }

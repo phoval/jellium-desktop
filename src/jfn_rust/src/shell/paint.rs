@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use iced_core::renderer::Renderer as _;
 use iced_core::{Color, Size};
-use iced_wgpu::graphics::{Antialiasing, Shell, Viewport};
+use iced_wgpu::graphics::{Shell, Viewport};
 use iced_wgpu::{Engine, Renderer};
 use jfn_gpu_paint::{FrameSize, Presented, SurfaceLost, Surfaces, Swapchain, WindowTarget};
 use jfn_platform_abi::WindowExtent;
@@ -47,7 +47,11 @@ impl Painter {
             swapchain.device().clone(),
             swapchain.queue().clone(),
             jfn_gpu_paint::FORMAT,
-            Some(Antialiasing::MSAAx4),
+            // iced's triangle MSAA pipeline allocates a full-window 4x
+            // attachment plus 1x resolve target (~165 MB at 4K) that is never
+            // shrunk. Text and quads do not use MSAA, so keep it off for this
+            // lightweight shell overlay.
+            None,
             Shell::new(Waker(wake)),
         );
         let mut renderer = Renderer::new(

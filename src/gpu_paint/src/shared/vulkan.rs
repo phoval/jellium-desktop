@@ -49,7 +49,7 @@ pub(crate) fn open_device(adapter: &wgpu::Adapter) -> Result<Opened, SurfaceLost
         hal.open_with_callback(
             wgpu::Features::empty(),
             &limits,
-            &wgpu::MemoryHints::Performance,
+            &wgpu::MemoryHints::MemoryUsage,
             Some(Box::new(move |args: vulkan::CreateDeviceCallbackArgs| {
                 for ext in &extra_exts {
                     if !args.extensions.contains(ext) {
@@ -71,7 +71,9 @@ pub(crate) fn open_device(adapter: &wgpu::Adapter) -> Result<Opened, SurfaceLost
                 // downlevel 2048×2048 cap on modern displays.
                 required_limits: limits,
                 experimental_features: wgpu::ExperimentalFeatures::default(),
-                memory_hints: wgpu::MemoryHints::Performance,
+                // The overlay only blits 2D UI textures; prefer smaller GPU
+                // allocator blocks over large slab preallocations.
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
                 trace: wgpu::Trace::Off,
             },
         )?

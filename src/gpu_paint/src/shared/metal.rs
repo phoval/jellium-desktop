@@ -27,7 +27,9 @@ pub(crate) fn open_device(adapter: &wgpu::Adapter) -> Result<Opened, SurfaceLost
         // 2048×2048 cap on modern displays.
         required_limits: adapter.limits(),
         experimental_features: wgpu::ExperimentalFeatures::default(),
-        memory_hints: wgpu::MemoryHints::Performance,
+        // The overlay only blits 2D UI textures; prefer smaller GPU allocator
+        // blocks over large slab preallocations.
+        memory_hints: wgpu::MemoryHints::MemoryUsage,
         trace: wgpu::Trace::Off,
     }))?;
     Ok(Opened {
