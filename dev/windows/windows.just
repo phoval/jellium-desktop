@@ -27,6 +27,12 @@ run *args: build
 run-mpv *args: build
     $env:PATH = "$PWD/third_party/mpv-install/lib;$env:PATH"; & 'third_party/mpv/build/mpv.exe' {{args}}
 
+# Run the local Windows GPU/mpv verification matrix (isolated temp profiles)
+[group('test')]
+[windows]
+test-gpu *args: build
+    & 'dev/windows/test-gpu-matrix.ps1' {{args}}
+
 # Build Windows Installer package (.msi) into dist/
 [group('package')]
 [windows]
