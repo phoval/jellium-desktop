@@ -169,3 +169,78 @@ test('Picture-in-Picture feature, aspect ratio, toggle, and dialog cleanup', () 
     pipPlayer.removeMediaDialog();
     assert.deepEqual(pipCalls[1], { enabled: false, ratio: 1080 / 1920 });
 });
+
+test('subtitle offset is enabled for embedded and external mpv subtitles, not burned-in or off (issue #680)', () => {
+    const ctx = vm.createContext({
+        console: { debug() {}, log() {}, warn() {}, error() {} },
+        document: {
+            getElementById() { return null; },
+            querySelector() { return null; },
+            createElement() { return { style: {} }; },
+            head: { appendChild() {} },
+        },
+        window: null,
+    });
+    ctx.window = ctx;
+    ctx.window.api = {
+        player: {
+            setVolume() {},
+            setMuted() {},
+            setSubtitleDelay() {},
+        },
+    };
+    vm.runInContext(baseSource, ctx);
+    vm.runInContext(videoSource, ctx);
+
+    let activeSubIdx = -1;
+    const streams = new Map([
+        [2, { Index: 2, Type: 'Subtitle', IsExternal: false, DeliveryMethod: 'Embed' }],
+        [3, { Index: 3, Type: 'Subtitle', IsExternal: true, DeliveryMethod: 'External' }],
+        [4, { Index: 4, Type: 'Subtitle', IsExternal: false, DeliveryMethod: 'Encode' }],
+    ]);
+    let origCalled = 0;
+    const playbackManager = {
+        _currentPlayer: null,
+        getSubtitleStreamIndex() { return activeSubIdx; },
+        getSubtitleStream(_player, idx) { return streams.get(idx) || null; },
+        canHandleOffsetOnCurrentSubtitle() {
+            origCalled += 1;
+            const s = streams.get(activeSubIdx);
+            return Boolean(s && s.DeliveryMethod === 'External');
+        },
+    };
+
+    const player = new ctx.window._mpvVideoPlayer({
+        events: { trigger() {} },
+        appHost: {},
+        appSettings: { get() { return 1; }, set() {} },
+        loading: { show() {}, hide() {} },
+        appRouter: { showVideoOsd() {} },
+        globalize: { translate: (s) => s },
+        dashboard: {},
+        playbackManager,
+    });
+    playbackManager._currentPlayer = player;
+
+    // Off -> false
+    activeSubIdx = -1;
+    assert.equal(playbackManager.canHandleOffsetOnCurrentSubtitle(player), false);
+
+    // Embedded -> true (fixes #680)
+    activeSubIdx = 2;
+    assert.equal(playbackManager.canHandleOffsetOnCurrentSubtitle(player), true);
+    assert.equal(playbackManager.canHandleOffsetOnCurrentSubtitle(), true);
+
+    // External -> true
+    activeSubIdx = 3;
+    assert.equal(playbackManager.canHandleOffsetOnCurrentSubtitle(player), true);
+
+    // Burned-in (Encode) -> false
+    activeSubIdx = 4;
+    assert.equal(playbackManager.canHandleOffsetOnCurrentSubtitle(player), false);
+
+    // Other players delegate to original jellyfin-web implementation
+    activeSubIdx = 2;
+    assert.equal(playbackManager.canHandleOffsetOnCurrentSubtitle({ id: 'htmlvideoplayer' }), false);
+    assert.equal(origCalled, 1);
+});

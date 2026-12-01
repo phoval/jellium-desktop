@@ -46,6 +46,32 @@
             this.appRouter = appRouter;
             this.globalize = globalize;
             this.playbackManager = playbackManager;
+            // jellyfin-web's playbackManager gates the Subtitle Offset OSD menu
+            // item and sync slider on `canHandleOffsetOnCurrentSubtitle()`, which
+            // assumes HTML5 <video> and returns false for embedded tracks. mpv's
+            // `sub-delay` offsets every decoded subtitle track (embedded or
+            // external); only server-burned (`Encode`) tracks cannot be shifted.
+            if (
+                playbackManager
+                && typeof playbackManager.canHandleOffsetOnCurrentSubtitle === 'function'
+                && !playbackManager._jelliumSubOffsetPatched
+            ) {
+                const origCanHandle = playbackManager.canHandleOffsetOnCurrentSubtitle.bind(playbackManager);
+                playbackManager.canHandleOffsetOnCurrentSubtitle = (player) => {
+                    const target = player || playbackManager._currentPlayer;
+                    if (target && target.id === 'mpvvideoplayer') {
+                        const index = playbackManager.getSubtitleStreamIndex(target);
+                        if (index == null || index < 0) return false;
+                        if (typeof playbackManager.getSubtitleStream === 'function') {
+                            const stream = playbackManager.getSubtitleStream(target, index);
+                            if (stream && stream.DeliveryMethod === 'Encode') return false;
+                        }
+                        return true;
+                    }
+                    return origCanHandle(player);
+                };
+                playbackManager._jelliumSubOffsetPatched = true;
+            }
             if (dashboard && dashboard.default) {
                 this.setTransparency = dashboard.default.setBackdropTransparency.bind(dashboard);
             } else {
