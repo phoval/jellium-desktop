@@ -140,6 +140,7 @@ pub(crate) enum InjectedScript {
     MpvAudioPlayer,
     InputPlugin,
     SelectMenu,
+    DatePicker,
 }
 
 impl InjectedScript {
@@ -151,6 +152,7 @@ impl InjectedScript {
             "mpv-audio-player.js" => Self::MpvAudioPlayer,
             "input-plugin.js" => Self::InputPlugin,
             "select-menu.js" => Self::SelectMenu,
+            "date-picker.js" => Self::DatePicker,
             _ => return None,
         })
     }
@@ -163,12 +165,14 @@ impl InjectedScript {
             Self::MpvAudioPlayer => "mpv-audio-player.js",
             Self::InputPlugin => "input-plugin.js",
             Self::SelectMenu => "select-menu.js",
+            Self::DatePicker => "date-picker.js",
         }
     }
 
     fn from_menu(script: MenuScript) -> InjectedScript {
         match script {
             MenuScript::SelectMenu => Self::SelectMenu,
+            MenuScript::DatePicker => Self::DatePicker,
         }
     }
 }

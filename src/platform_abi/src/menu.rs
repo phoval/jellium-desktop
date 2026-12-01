@@ -90,6 +90,7 @@ pub enum MenuKind {
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum MenuScript {
     SelectMenu,
+    DatePicker,
 }
 
 pub fn menu_scripts(kind: MenuKind) -> &'static [MenuScript] {
@@ -97,7 +98,9 @@ pub fn menu_scripts(kind: MenuKind) -> &'static [MenuScript] {
         return &[];
     };
     match (lease.menu_delivery(kind), kind) {
-        (MenuDelivery::Page, MenuKind::Dropdown) => &[MenuScript::SelectMenu],
+        (MenuDelivery::Page, MenuKind::Dropdown) => {
+            &[MenuScript::SelectMenu, MenuScript::DatePicker]
+        }
         _ => &[],
     }
 }
