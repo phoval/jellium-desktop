@@ -1,0 +1,92 @@
+name: Set release version
+inputs:
+  version:
+    description: Semantic version (with or without leading "v") to stamp into src/Cargo.toml and src/Cargo.lock
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Stamp workspace version
+      shell: bash
+      env:
+        RELEASE_VERSION_RAW: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        version="${RELEASE_VERSION_RAW#v}"
+        if [ -z "$version" ]; then
+          exit 0
+        fi
+        if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+          echo "::error::Invalid release version '$RELEASE_VERSION_RAW' (expected SemVer like 0.1.0 or 0.1.0-rc.1)"
+          exit 1
+        fi
+
+        echo "Stamping workspace version: $version"
+
+        # 1. Collect exact workspace package names before modifying files (offline, no deps).
+        pkg_list="$(mktemp)"
+        trap 'rm -f "$pkg_list" src/Cargo.toml.tmp src/Cargo.lock.tmp' EXIT
+        cargo metadata --no-deps --format-version 1 --manifest-path src/Cargo.toml \
+          | jq -r '.packages[].name' > "$pkg_list"
+
+        # 2. Update [workspace.package].version in src/Cargo.toml, preserving line endings.
+        awk -v ver="$version" '
+          BEGIN { in_ws = 0; replaced = 0 }
+          {
+            line = $0
+            cr = (sub(/\r$/, "", line)) ? "\r" : ""
+            if (line ~ /^\[.*\]$/) {
+              in_ws = (line == "[workspace.package]")
+            } else if (in_ws && !replaced && line ~ /^version[[:space:]]*=/) {
+              line = "version = \"" ver "\""
+              replaced = 1
+            }
+            printf "%s%s\n", line, cr
+          }
+          END {
+            if (!replaced) {
+              print "error: [workspace.package].version not found in src/Cargo.toml" > "/dev/stderr"
+              exit 1
+            }
+          }
+        ' src/Cargo.toml > src/Cargo.toml.tmp
+        mv src/Cargo.toml.tmp src/Cargo.toml
+
+        # 3. Update only workspace package entries in src/Cargo.lock, preserving line endings.
+        awk -v ver="$version" -v pkg_file="$pkg_list" '
+          BEGIN {
+            while ((getline p < pkg_file) > 0) {
+              sub(/\r$/, "", p)
+              if (p != "") ws[p] = 1
+            }
+            close(pkg_file)
+            in_ws_pkg = 0
+          }
+          {
+            line = $0
+            cr = (sub(/\r$/, "", line)) ? "\r" : ""
+            if (line == "[[package]]") {
+              in_ws_pkg = 0
+            } else if (line ~ /^name = "/) {
+              pkg = line
+              sub(/^name = "/, "", pkg)
+              sub(/"$/, "", pkg)
+              in_ws_pkg = (pkg in ws) ? 1 : 0
+            } else if (in_ws_pkg && line ~ /^version = "/) {
+              line = "version = \"" ver "\""
+              in_ws_pkg = 0
+            }
+            printf "%s%s\n", line, cr
+          }
+        ' src/Cargo.lock > src/Cargo.lock.tmp
+        mv src/Cargo.lock.tmp src/Cargo.lock
+
+        # 4. Prove src/Cargo.toml and src/Cargo.lock are consistent under --locked
+        #    without compiling xtask (Windows runs this before vcvarsall.bat).
+        stamped="$(cargo metadata --format-version 1 --locked --manifest-path src/Cargo.toml \
+          | jq -r '.packages[] | select(.name == "jfn-rust") | .version')"
+        if [ "$stamped" != "$version" ]; then
+          echo "::error::Expected stamped version '$version', got '$stamped'"
+          exit 1
+        fi
+        echo "Verified workspace version: $stamped"
