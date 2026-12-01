@@ -37,6 +37,10 @@ const DISABLED_FEATURES: &[&str] = &[
     "SafeBrowsing",
     "Translate",
     "OptimizationHints",
+    "OptimizationGuideModelDownloading",
+    "OptimizationHintsFetching",
+    "OptimizationTargetPrediction",
+    "OptimizationGuidePersonalizedFetching",
     "MediaRouter",
     "DialMediaRouteProvider",
     "AcceptCHFrame",
@@ -46,8 +50,97 @@ const DISABLED_FEATURES: &[&str] = &[
     "SpellCheck",
     "SpellCheckService",
     "PasswordManager",
+    "PasswordLeakDetection",
     "ImmersiveReadAnything",
+    "NetworkTimeServiceQuerying",
+    "MediaFeeds",
+    "ChromeWhatsNewUI",
+    "PrivacySandboxSettings4",
 ];
+
+// Chromium-internal Google service endpoints that have no web-app use inside
+// Jellyfin (component updates, safe browsing, password leak check, autofill,
+// optimization guide, variations). Intentionally excludes user-facing hosts
+// such as `fonts.googleapis.com`, `fonts.gstatic.com`, `accounts.google.com`
+// (SSO/OIDC), and `youtube.com`.
+const BLOCKED_GOOGLE_SERVICE_HOSTS: &[&str] = &[
+    "clients2.google.com",
+    "clients4.google.com",
+    "update.googleapis.com",
+    "safebrowsing.googleapis.com",
+    "safebrowsingohttpgateway.googleapis.com",
+    "passwordsleakcheck-pa.googleapis.com",
+    "optimizationguide-pa.googleapis.com",
+    "content-autofill.googleapis.com",
+    "clientservices.googleapis.com",
+    "chromefeedcontentsuggestions-pa.googleapis.com",
+    "translate.googleapis.com",
+];
+
+// Chromium `PreloadPagesState::kNoPreloading` / `NETWORK_PREDICTION_NEVER`.
+const NETWORK_PREDICTION_NEVER: i32 = 2;
+
+const DISABLED_BOOL_PREFS: &[&str] = &[
+    "profile.password_manager_enabled",
+    "profile.password_manager_leak_detection",
+    "credentials_enable_service",
+    "safebrowsing.enabled",
+    "safebrowsing.enhanced",
+    "signin.allowed",
+    "signin.allowed_on_next_startup",
+    "translate.enabled",
+    "browser.enable_spellchecking",
+    "alternate_error_pages.enabled",
+    "autofill.profile_enabled",
+    "autofill.credit_card_enabled",
+    "component_updates.component_updates_enabled",
+    "search.suggest_enabled",
+];
+
+fn merge_host_resolver_rules(existing: Option<&str>) -> String {
+    let mut rules: Vec<String> = existing
+        .into_iter()
+        .flat_map(|s| s.split(','))
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .map(str::to_string)
+        .collect();
+    for host in BLOCKED_GOOGLE_SERVICE_HOSTS {
+        let rule = format!("MAP {host} ~NOTFOUND");
+        if !rules.iter().any(|r| r == &rule) {
+            rules.push(rule);
+        }
+    }
+    rules.join(",")
+}
+
+fn disable_google_preferences() {
+    let Some(ctx) = request_context_get_global_context() else {
+        return;
+    };
+    for name in DISABLED_BOOL_PREFS {
+        let key = CefString::from(*name);
+        if ctx.has_preference(Some(&key)) == 0 || ctx.can_set_preference(Some(&key)) == 0 {
+            continue;
+        }
+        let Some(mut val) = value_create() else {
+            continue;
+        };
+        val.set_bool(0);
+        let mut err = CefString::default();
+        let _ = ctx.set_preference(Some(&key), Some(&mut val), Some(&mut err));
+    }
+
+    let pred_key = CefString::from("net.network_prediction_options");
+    if ctx.has_preference(Some(&pred_key)) != 0
+        && ctx.can_set_preference(Some(&pred_key)) != 0
+        && let Some(mut val) = value_create()
+    {
+        val.set_int(NETWORK_PREDICTION_NEVER);
+        let mut err = CefString::default();
+        let _ = ctx.set_preference(Some(&pred_key), Some(&mut val), Some(&mut err));
+    }
+}
 
 fn split_features(value: &str) -> impl Iterator<Item = String> + '_ {
     value
@@ -114,6 +207,7 @@ wrap_app! {
                 "disable-client-side-phishing-detection",
                 "disable-default-apps",
                 "disable-extensions",
+                "disable-component-extensions-with-background-pages",
                 "disable-component-update",
                 "disable-sync",
                 "disable-translate",
@@ -121,11 +215,24 @@ wrap_app! {
                 "disable-breakpad",
                 "disable-notifications",
                 "disable-spell-checking",
+                "disable-field-trial-config",
+                "no-default-browser-check",
+                "no-first-run",
                 "no-pings",
+                "simulate-outdated-no-au",
                 "bwsi",
             ] {
                 cl.append_switch(Some(&CefString::from(sw)));
             }
+
+            let resolver_key = CefString::from("host-resolver-rules");
+            let existing_rules = (cl.has_switch(Some(&resolver_key)) == 1)
+                .then(|| userfree_to_string(&cl.switch_value(Some(&resolver_key))));
+            let merged_rules = merge_host_resolver_rules(existing_rules.as_deref());
+            cl.append_switch_with_value(
+                Some(&resolver_key),
+                Some(&CefString::from(merged_rules.as_str())),
+            );
 
             for (name, value) in [
                 ("google-api-key", ""),
@@ -204,6 +311,7 @@ wrap_browser_process_handler! {
     impl BrowserProcessHandler {
         fn on_context_initialized(&self) {
             jfn_logging::log(jfn_logging::Category::Cef, jfn_logging::Level::Info, "CEF context initialized");
+            disable_google_preferences();
             crate::resource::register();
         }
 
@@ -648,4 +756,30 @@ fn ensure_renderer_settings_loaded() {
         jfn_config::settings_init(&path);
         let _ = jfn_config::settings_load();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_resolver_rules_blocks_google_services_without_breaking_fonts_or_sso() {
+        let rules = merge_host_resolver_rules(None);
+        assert!(rules.contains("MAP passwordsleakcheck-pa.googleapis.com ~NOTFOUND"));
+        assert!(rules.contains("MAP clients2.google.com ~NOTFOUND"));
+        assert!(!rules.contains("fonts.googleapis.com"));
+        assert!(!rules.contains("accounts.google.com"));
+    }
+
+    #[test]
+    fn host_resolver_rules_preserves_existing_and_deduplicates() {
+        let rules = merge_host_resolver_rules(Some(
+            "MAP custom.local 127.0.0.1, MAP clients2.google.com ~NOTFOUND",
+        ));
+        assert!(rules.starts_with("MAP custom.local 127.0.0.1,"));
+        assert_eq!(
+            rules.matches("MAP clients2.google.com ~NOTFOUND").count(),
+            1
+        );
+    }
 }
