@@ -16,11 +16,12 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CWPRETSTRUCT, CallNextHookEx, GWL_STYLE, GetWindowLongPtrW, GetWindowThreadProcessId, HHOOK,
-    HTCAPTION, IsZoomed, PostMessageW, SC_MOVE, SC_SIZE, SIZE_MINIMIZED, SPI_GETWORKAREA,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowsHookExW, SystemParametersInfoW,
-    UnhookWindowsHookEx, WH_CALLWNDPROCRET, WM_CANCELMODE, WM_CLOSE, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_MOVE, WM_SIZE, WM_STYLECHANGED, WM_SYSCOMMAND, WS_CAPTION, WS_THICKFRAME,
+    CWPRETSTRUCT, CallNextHookEx, GWL_STYLE, GetWindowLongPtrW, GetWindowThreadProcessId,
+    HC_ACTION, HHOOK, HTCAPTION, IsZoomed, MSG, PM_REMOVE, PostMessageW, SC_MOVE, SC_SIZE,
+    SIZE_MINIMIZED, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowsHookExW,
+    SystemParametersInfoW, UnhookWindowsHookEx, WH_CALLWNDPROCRET, WH_GETMESSAGE, WM_CANCELMODE,
+    WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_MOVE, WM_SIZE, WM_STYLECHANGED, WM_SYSCOMMAND,
+    WS_CAPTION, WS_THICKFRAME,
 };
 
 use jfn_mpv::api::{
@@ -45,6 +46,7 @@ struct WinState {
     was_minimized: bool,
     restore_maximized_on_unfullscreen: bool,
     wndproc_hook_raw: usize,
+    getmessage_hook_raw: usize,
     input_thread: Option<JoinHandle<()>>,
     initialized: bool,
 }
@@ -56,6 +58,7 @@ impl WinState {
             was_minimized: false,
             restore_maximized_on_unfullscreen: false,
             wndproc_hook_raw: 0,
+            getmessage_hook_raw: 0,
             input_thread: None,
             initialized: false,
         }
@@ -252,6 +255,23 @@ unsafe extern "system" fn mpv_wndproc_hook(n_code: c_int, wp: WPARAM, lp: LPARAM
     unsafe { CallNextHookEx(Some(hook), n_code, wp, lp) }
 }
 
+/// Companion `WH_GETMESSAGE` hook on mpv's VO thread. `WH_CALLWNDPROCRET` only
+/// sees `SendMessage(WM_CLOSE)` (e.g. clicking the window's X button), while
+/// external tools (`taskkill`, `Process.CloseMainWindow`, window managers)
+/// post `WM_CLOSE` via `PostMessage`. Since `input-keyboard=no` disables mpv's
+/// `MP_KEY_CLOSE_WIN` binding on Windows, catch posted `WM_CLOSE` here too.
+unsafe extern "system" fn mpv_getmessage_hook(n_code: c_int, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if n_code == HC_ACTION as c_int && wp.0 == PM_REMOVE.0 as usize {
+        let msg = unsafe { &*(lp.0 as *const MSG) };
+        if msg.message == WM_CLOSE && (msg.hwnd.0 as usize) == STATE.lock().mpv_hwnd_raw {
+            jfn_shutdown_initiate();
+        }
+    }
+    let hook_raw = STATE.lock().getmessage_hook_raw;
+    let hook = HHOOK(hook_raw as *mut c_void);
+    unsafe { CallNextHookEx(Some(hook), n_code, wp, lp) }
+}
+
 pub(crate) fn win_early_init() {}
 
 /// Poll interval for [`wait_for_hwnd`]'s bounded retry.
@@ -327,6 +347,21 @@ pub(crate) fn win_init(_mpv: *mut c_void) -> Result<(), jfn_platform_abi::Platfo
             ));
         }
     }
+    let getmsg_hook =
+        unsafe { SetWindowsHookExW(WH_GETMESSAGE, Some(mpv_getmessage_hook), None, mpv_tid) };
+    match getmsg_hook {
+        Ok(h) => STATE.lock().getmessage_hook_raw = h.0 as usize,
+        Err(e) => {
+            let old = std::mem::take(&mut STATE.lock().wndproc_hook_raw);
+            if old != 0 {
+                let _ = unsafe { UnhookWindowsHookEx(HHOOK(old as *mut c_void)) };
+            }
+            return Err(jfn_platform_abi::PlatformInitError::backend(
+                "SetWindowsHookExW(WH_GETMESSAGE)",
+                e,
+            ));
+        }
+    }
 
     let mpv_hwnd_for_thread = hwnd_raw;
     let join = std::thread::Builder::new()
@@ -356,7 +391,7 @@ pub(crate) fn win_on_window_handle_changed(id: i64) {
         return;
     }
     let raw = id as usize;
-    let old_hook = {
+    let (old_hook, old_getmsg_hook) = {
         let mut state = STATE.lock();
         if !state.initialized || state.mpv_hwnd_raw == raw {
             return;
@@ -366,16 +401,26 @@ pub(crate) fn win_on_window_handle_changed(id: i64) {
             state.mpv_hwnd_raw
         );
         state.mpv_hwnd_raw = raw;
-        std::mem::take(&mut state.wndproc_hook_raw)
+        (
+            std::mem::take(&mut state.wndproc_hook_raw),
+            std::mem::take(&mut state.getmessage_hook_raw),
+        )
     };
     let hwnd = hwnd_from_raw(raw);
     if old_hook != 0 {
         let _ = unsafe { UnhookWindowsHookEx(HHOOK(old_hook as *mut c_void)) };
     }
+    if old_getmsg_hook != 0 {
+        let _ = unsafe { UnhookWindowsHookEx(HHOOK(old_getmsg_hook as *mut c_void)) };
+    }
     let tid = unsafe { GetWindowThreadProcessId(hwnd, None) };
     match unsafe { SetWindowsHookExW(WH_CALLWNDPROCRET, Some(mpv_wndproc_hook), None, tid) } {
         Ok(hook) => STATE.lock().wndproc_hook_raw = hook.0 as usize,
         Err(error) => tracing::error!("VO window hook rebind failed: {error}"),
+    }
+    match unsafe { SetWindowsHookExW(WH_GETMESSAGE, Some(mpv_getmessage_hook), None, tid) } {
+        Ok(hook) => STATE.lock().getmessage_hook_raw = hook.0 as usize,
+        Err(error) => tracing::error!("VO window getmessage hook rebind failed: {error}"),
     }
     if let Err(error) = crate::render::rebind(hwnd) {
         tracing::error!("VO composition target rebind failed: {error}");
@@ -395,13 +440,24 @@ pub(crate) fn win_cleanup() -> Result<(), crate::window::NotifierPanicked> {
     if let Some(j) = join {
         let _ = j.join();
     }
-    let hook_raw = STATE.lock().wndproc_hook_raw;
+    let (hook_raw, getmsg_hook_raw) = {
+        let mut state = STATE.lock();
+        (
+            std::mem::take(&mut state.wndproc_hook_raw),
+            std::mem::take(&mut state.getmessage_hook_raw),
+        )
+    };
     if hook_raw != 0 {
         let hook = HHOOK(hook_raw as *mut c_void);
         unsafe {
             let _ = UnhookWindowsHookEx(hook);
         }
-        STATE.lock().wndproc_hook_raw = 0;
+    }
+    if getmsg_hook_raw != 0 {
+        let hook = HHOOK(getmsg_hook_raw as *mut c_void);
+        unsafe {
+            let _ = UnhookWindowsHookEx(hook);
+        }
     }
     let notifier = crate::window::stop_notifier();
 
