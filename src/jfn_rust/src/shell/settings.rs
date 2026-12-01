@@ -12,6 +12,10 @@ use crate::shell::theme::{self, Theme};
 pub const SETTINGS_SCROLL: Id = Id::new("shell-settings-scroll");
 pub const CLOSE_CONTROL: Id = Id::new("shell-settings-close");
 pub const HARDWARE_DECODING_CONTROL: Id = Id::new("shell-settings-hardware-decoding");
+pub const HDR_MODE_CONTROL: Id = Id::new("shell-settings-hdr-mode");
+pub const DEBAND_CONTROL: Id = Id::new("shell-settings-deband");
+pub const SMOOTH_MOTION_CONTROL: Id = Id::new("shell-settings-smooth-motion");
+pub const DEMUXER_CACHE_FIELD: Id = Id::new("shell-settings-demuxer-cache");
 pub const AUDIO_PASSTHROUGH_FIELD: Id = Id::new("shell-settings-audio-passthrough");
 pub const EXCLUSIVE_AUDIO_CONTROL: Id = Id::new("shell-settings-exclusive-audio");
 pub const CHANNEL_LAYOUT_CONTROL: Id = Id::new("shell-settings-channel-layout");
@@ -65,6 +69,11 @@ pub const SECTION_TITLES: [&str; 6] = [
 #[derive(Clone, Debug)]
 pub enum Message {
     HardwareDecodingChanged(String),
+    HdrModeChanged(jfn_config::HdrMode),
+    DebandChanged(bool),
+    SmoothMotionChanged(bool),
+    DemuxerCacheEdited(String),
+    CommitDemuxerCache,
     StartupWindowModeChanged(jfn_config::StartupWindowMode),
     AlwaysOnTopChanged(bool),
     AudioPassthroughEdited(String),
@@ -92,12 +101,14 @@ pub enum Outcome {
 }
 
 pub struct Settings {
+    pub demuxer_cache_size: String,
     pub audio_passthrough: String,
     pub device_name: String,
     pub device_name_default: String,
     server_available: bool,
     decoration_options: Vec<Option<WindowDecorations>>,
     startup_modes: Vec<jfn_config::StartupWindowMode>,
+    initial_demuxer_cache_size: String,
     initial_startup_window_mode: jfn_config::StartupWindowMode,
     initial_decorations: Option<WindowDecorations>,
     initial_transparent_titlebar: bool,
@@ -122,7 +133,10 @@ impl Settings {
                 platform.window_decoration_options().iter(),
             )
         });
+        let demuxer_cache_size = jfn_config::demuxer_cache_size();
         Self {
+            initial_demuxer_cache_size: demuxer_cache_size.clone(),
+            demuxer_cache_size,
             audio_passthrough: jfn_config::audio_passthrough(),
             device_name: jfn_config::device_name(),
             device_name_default: jfn_config::default_device_name(),
@@ -177,21 +191,73 @@ impl Settings {
         let hwdec_restart_notice = self
             .hwdec_restart_pending()
             .then_some("Restart required for the selected hardware decoder to take effect.");
+        let demuxer_cache_restart_notice = self
+            .demuxer_cache_restart_pending()
+            .then_some("Restart required to restore mpv's default demuxer cache size.");
 
         let mut controls = column![
             restart_banner,
-            self.group(SECTION_TITLES[0], column![self.selection_with_notice(
-                "Hardware Decoding",
-                controls::select(
-                    HARDWARE_DECODING_CONTROL,
-                    hwdec_selected,
-                    Self::hardware_decoding_choices(),
-                    Clone::clone,
-                    Message::HardwareDecodingChanged,
-                ),
-                "Hardware video decoding mode. Use \"auto\" for automatic detection or \"no\" to disable. Switching between Direct3D 11 and Vulkan/NVDEC requires restart.",
-                hwdec_restart_notice,
-            )]),
+            self.group(
+                SECTION_TITLES[0],
+                column![
+                    self.selection_with_notice(
+                        "Hardware Decoding",
+                        controls::select(
+                            HARDWARE_DECODING_CONTROL,
+                            hwdec_selected,
+                            Self::hardware_decoding_choices(),
+                            Clone::clone,
+                            Message::HardwareDecodingChanged,
+                        ),
+                        "Hardware video decoding mode. Use \"auto\" for automatic detection or \"no\" to disable. Switching between Direct3D 11 and Vulkan/NVDEC requires restart.",
+                        hwdec_restart_notice,
+                    ),
+                    self.selection(
+                        "HDR Passthrough",
+                        controls::select(
+                            HDR_MODE_CONTROL,
+                            jfn_config::hdr_mode(),
+                            vec![
+                                jfn_config::HdrMode::Auto,
+                                jfn_config::HdrMode::Enabled,
+                                jfn_config::HdrMode::Disabled,
+                            ],
+                            hdr_mode_label,
+                            Message::HdrModeChanged,
+                        ),
+                        "Pass HDR10/HLG colorspace metadata through to HDR-capable displays (mpv target-colorspace-hint). Auto defers to mpv and mpv.conf.",
+                    ),
+                    self.toggle(
+                        DEBAND_CONTROL,
+                        "Debanding",
+                        jfn_config::deband(),
+                        Message::DebandChanged,
+                        "Enable mpv's GPU debanding filter to reduce color banding in compressed video.",
+                    ),
+                    self.toggle(
+                        SMOOTH_MOTION_CONTROL,
+                        "Smooth Motion",
+                        jfn_config::smooth_motion(),
+                        Message::SmoothMotionChanged,
+                        "Resample video to the display refresh rate with temporal interpolation (video-sync=display-resample + interpolation) to reduce judder.",
+                    ),
+                    self.setting_with_notice(
+                        "Demuxer Cache Size",
+                        crate::shell::field::field(
+                            DEMUXER_CACHE_FIELD,
+                            "Default (mpv)",
+                            &self.demuxer_cache_size,
+                        )
+                        .on_input(Message::DemuxerCacheEdited)
+                        .on_submit(Message::CommitDemuxerCache)
+                        .on_unfocus(Message::CommitDemuxerCache)
+                        .padding(Padding::from([8, 10]))
+                        .boxed(),
+                        "Maximum forward network buffer (mpv demuxer-max-bytes), e.g. 256MiB, 512, or 1GiB. Leave blank for mpv's default.",
+                        demuxer_cache_restart_notice,
+                    ),
+                ],
+            ),
             self.group(SECTION_TITLES[1], column![
                 self.setting(
                     "Audio Passthrough",
@@ -376,6 +442,12 @@ impl Settings {
 
     pub fn commit_text(&mut self, message: Message) {
         match message {
+            Message::CommitDemuxerCache => {
+                let normalized = jfn_config::set_demuxer_cache_size(&self.demuxer_cache_size);
+                self.demuxer_cache_size = normalized.clone();
+                jfn_mpv::api::jfn_mpv_set_demuxer_max_bytes(&normalized);
+                jfn_config::settings_save_async();
+            }
             Message::CommitAudioPassthrough => {
                 jfn_config::set_audio_passthrough(&self.audio_passthrough);
                 jfn_config::settings_save_async();
@@ -388,8 +460,9 @@ impl Settings {
         }
     }
 
-    /// Commits both text drafts before the containing overlay is dismissed.
+    /// Commits text drafts before the containing overlay is dismissed.
     pub fn dismiss(&mut self) -> Outcome {
+        self.commit_text(Message::CommitDemuxerCache);
         self.commit_text(Message::CommitAudioPassthrough);
         self.commit_text(Message::CommitDeviceName);
         Outcome::Dismiss
@@ -416,6 +489,26 @@ impl Settings {
                         hwdec.gpu_api().unwrap_or("auto"),
                     );
                 }
+            }
+            Message::HdrModeChanged(value) => {
+                jfn_config::set_hdr_mode(value);
+                jfn_mpv::api::jfn_mpv_set_target_colorspace_hint(value.as_mpv_str());
+            }
+            Message::DebandChanged(value) => {
+                jfn_config::set_deband(value);
+                jfn_mpv::api::jfn_mpv_set_deband(value);
+            }
+            Message::SmoothMotionChanged(value) => {
+                jfn_config::set_smooth_motion(value);
+                jfn_mpv::api::jfn_mpv_set_smooth_motion(value);
+            }
+            Message::DemuxerCacheEdited(value) => {
+                self.demuxer_cache_size = value;
+                return Outcome::None;
+            }
+            Message::CommitDemuxerCache => {
+                self.commit_text(Message::CommitDemuxerCache);
+                return Outcome::None;
             }
             Message::AudioPassthroughEdited(value) => {
                 self.audio_passthrough = value;
@@ -461,6 +554,7 @@ impl Settings {
                 return Outcome::None;
             }
             Message::ResetSavedServer => {
+                self.commit_text(Message::CommitDemuxerCache);
                 self.commit_text(Message::CommitAudioPassthrough);
                 self.commit_text(Message::CommitDeviceName);
                 jfn_config::set_server_url("");
@@ -481,8 +575,13 @@ impl Settings {
             && jfn_mpv::boot::boot_gpu_api().as_deref() != jfn_config::hwdec().gpu_api()
     }
 
+    pub fn demuxer_cache_restart_pending(&self) -> bool {
+        !self.initial_demuxer_cache_size.is_empty() && jfn_config::demuxer_cache_size().is_empty()
+    }
+
     pub fn restart_pending(&self) -> bool {
         self.hwdec_restart_pending()
+            || self.demuxer_cache_restart_pending()
             || jfn_config::startup_window_mode() != self.initial_startup_window_mode
             || jfn_config::configured_window_decorations() != self.initial_decorations
             || jfn_config::transparent_titlebar() != self.initial_transparent_titlebar
@@ -493,12 +592,14 @@ impl Settings {
     #[cfg(test)]
     pub(crate) fn testing() -> Self {
         Self {
+            demuxer_cache_size: String::new(),
             audio_passthrough: String::new(),
             device_name: String::new(),
             device_name_default: "host".to_owned(),
             server_available: false,
             decoration_options: Vec::new(),
             startup_modes: startup_modes(None),
+            initial_demuxer_cache_size: String::new(),
             initial_startup_window_mode: jfn_config::startup_window_mode(),
             initial_decorations: jfn_config::configured_window_decorations(),
             initial_transparent_titlebar: jfn_config::transparent_titlebar(),
@@ -645,6 +746,10 @@ fn always_on_top_visible(display: DisplayBackend) -> bool {
 fn control_order(display: DisplayBackend, decorations: bool, server: bool) -> Vec<Id> {
     let mut ids = vec![
         HARDWARE_DECODING_CONTROL,
+        HDR_MODE_CONTROL,
+        DEBAND_CONTROL,
+        SMOOTH_MOTION_CONTROL,
+        DEMUXER_CACHE_FIELD,
         AUDIO_PASSTHROUGH_FIELD,
         EXCLUSIVE_AUDIO_CONTROL,
         CHANNEL_LAYOUT_CONTROL,
@@ -670,6 +775,15 @@ fn control_order(display: DisplayBackend, decorations: bool, server: bool) -> Ve
         ids.extend([OPEN_MPV_CONFIG_CONTROL, RESET_SERVER_CONTROL]);
     }
     ids
+}
+
+fn hdr_mode_label(value: &jfn_config::HdrMode) -> String {
+    match value {
+        jfn_config::HdrMode::Auto => "Auto",
+        jfn_config::HdrMode::Enabled => "Enabled",
+        jfn_config::HdrMode::Disabled => "Disabled",
+    }
+    .to_owned()
 }
 
 fn audio_channel_label(value: &str) -> String {
@@ -820,6 +934,10 @@ mod tests {
             control_order(DisplayBackend::Wayland, true, true),
             [
                 HARDWARE_DECODING_CONTROL,
+                HDR_MODE_CONTROL,
+                DEBAND_CONTROL,
+                SMOOTH_MOTION_CONTROL,
+                DEMUXER_CACHE_FIELD,
                 AUDIO_PASSTHROUGH_FIELD,
                 EXCLUSIVE_AUDIO_CONTROL,
                 CHANNEL_LAYOUT_CONTROL,
@@ -838,6 +956,10 @@ mod tests {
             control_order(DisplayBackend::MacOS, false, false),
             [
                 HARDWARE_DECODING_CONTROL,
+                HDR_MODE_CONTROL,
+                DEBAND_CONTROL,
+                SMOOTH_MOTION_CONTROL,
+                DEMUXER_CACHE_FIELD,
                 AUDIO_PASSTHROUGH_FIELD,
                 EXCLUSIVE_AUDIO_CONTROL,
                 CHANNEL_LAYOUT_CONTROL,
@@ -888,5 +1010,25 @@ mod tests {
         assert!(settings.restart_pending());
         jfn_config::set_hide_scrollbar(false);
         assert!(!settings.restart_pending());
+    }
+
+    #[test]
+    fn demuxer_cache_commit_normalizes_and_tracks_clear_restart() {
+        assert_eq!(hdr_mode_label(&jfn_config::HdrMode::Auto), "Auto");
+        assert_eq!(hdr_mode_label(&jfn_config::HdrMode::Enabled), "Enabled");
+        assert_eq!(hdr_mode_label(&jfn_config::HdrMode::Disabled), "Disabled");
+
+        let mut settings = Settings::testing();
+        settings.initial_demuxer_cache_size = "256MiB".to_owned();
+        settings.demuxer_cache_size = "512".to_owned();
+        settings.commit_text(Message::CommitDemuxerCache);
+        assert_eq!(settings.demuxer_cache_size, "512MiB");
+        assert_eq!(jfn_config::demuxer_cache_size(), "512MiB");
+        assert!(!settings.demuxer_cache_restart_pending());
+
+        settings.demuxer_cache_size.clear();
+        settings.commit_text(Message::CommitDemuxerCache);
+        assert!(settings.demuxer_cache_size.is_empty());
+        assert!(settings.demuxer_cache_restart_pending());
     }
 }

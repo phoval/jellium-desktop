@@ -22,7 +22,10 @@ const CURRENT_OS: TargetOs = TargetOs::Macos;
 pub fn hwdec_options() -> &'static [&'static str] {
     match CURRENT_OS {
         TargetOs::Linux => &["auto", "no", "vaapi", "nvdec", "vulkan"],
-        TargetOs::Windows => &["auto", "no", "d3d11va", "d3d12va", "nvdec", "vulkan"],
+        // mpv has no zero-copy D3D12 interop on Windows (`hwdec=d3d12va`
+        // fails device creation and falls back to software); `d3d12va-copy`
+        // is the working D3D12 hardware decoder.
+        TargetOs::Windows => &["auto", "no", "d3d11va", "d3d12va-copy", "nvdec", "vulkan"],
         TargetOs::Macos => &["auto", "no", "videotoolbox", "vulkan"],
     }
 }
@@ -40,11 +43,14 @@ impl Hwdec {
     /// The mpv `gpu-api` this mode's interop needs, when mpv's own GPU API
     /// probe would not pick it.
     ///
-    /// On Windows mpv uses Direct3D 11 as the default GPU context, which
-    /// integrates with DirectComposition and avoids crashing in vendor Vulkan
-    /// swapchain drivers.
+    /// `hwdec=vulkan` requires `gpu-api=vulkan` for zero-copy Vulkan Video
+    /// interop; every other mode leaves mpv's platform default in charge
+    /// (e.g. Direct3D 11 on Windows).
     pub fn gpu_api(self) -> Option<&'static str> {
-        None
+        match self.0 {
+            "vulkan" => Some("vulkan"),
+            _ => None,
+        }
     }
 }
 
@@ -90,9 +96,17 @@ impl std::str::FromStr for Hwdec {
     type Err = UnknownHwdec;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
+        // Legacy settings migration: earlier builds offered `"d3d12va"` on
+        // Windows, which falls back to software in mpv; upgrade it to
+        // `"d3d12va-copy"` when offered on this OS.
+        let normalized = if value == "d3d12va" {
+            "d3d12va-copy"
+        } else {
+            value
+        };
         hwdec_options()
             .iter()
-            .find(|option| **option == value)
+            .find(|option| **option == normalized)
             .map(|option| Hwdec(option))
             .ok_or_else(|| UnknownHwdec {
                 value: value.to_owned(),
@@ -122,11 +136,20 @@ mod tests {
     }
 
     #[test]
-    fn default_gpu_api_is_unpinned() {
+    fn gpu_api_is_pinned_only_for_vulkan() {
         for option in hwdec_options() {
             let hwdec: Hwdec = option.parse().unwrap();
-            assert_eq!(hwdec.gpu_api(), None, "{option}");
+            let expected = (*option == "vulkan").then_some("vulkan");
+            assert_eq!(hwdec.gpu_api(), expected, "{option}");
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn legacy_d3d12va_upgrades_to_d3d12va_copy() {
+        let hwdec: Hwdec = "d3d12va".parse().unwrap();
+        assert_eq!(hwdec.as_str(), "d3d12va-copy");
+        assert_eq!(hwdec.gpu_api(), None);
     }
 
     #[test]

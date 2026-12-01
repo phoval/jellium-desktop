@@ -109,6 +109,10 @@ pub fn mpv_home() -> PathBuf {
     ensure(config_dir().join("mpv"))
 }
 
+pub fn mpv_shader_cache_dir() -> PathBuf {
+    ensure(cache_dir().join("mpv-shaders"))
+}
+
 #[cfg(unix)]
 pub fn runtime_dir() -> io::Result<PathBuf> {
     if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR")

@@ -55,10 +55,44 @@ impl StartupWindowMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HdrMode {
+    #[default]
+    Auto,
+    Enabled,
+    Disabled,
+}
+
+impl HdrMode {
+    /// The mpv `target-colorspace-hint` option value for live updates.
+    pub fn as_mpv_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Enabled => "yes",
+            Self::Disabled => "no",
+        }
+    }
+
+    /// Boot-time override for `target-colorspace-hint`. `None` for `Auto` so
+    /// the user's `mpv.conf` stays in charge when untouched.
+    pub fn boot_override(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::Enabled => Some("yes"),
+            Self::Disabled => Some("no"),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct SettingsData {
     server_url: String,
     hwdec: Hwdec,
+    hdr_mode: HdrMode,
+    deband: bool,
+    smooth_motion: bool,
+    demuxer_cache_size: String,
     startup_window_mode: StartupWindowMode,
     audio_passthrough: String,
     audio_channels: String,
@@ -82,6 +116,10 @@ impl Default for SettingsData {
         Self {
             server_url: String::new(),
             hwdec: Hwdec::default(),
+            hdr_mode: HdrMode::default(),
+            deband: false,
+            smooth_motion: false,
+            demuxer_cache_size: String::new(),
             startup_window_mode: StartupWindowMode::default(),
             audio_passthrough: String::new(),
             audio_channels: String::new(),
@@ -136,6 +174,18 @@ struct SettingsFile {
 
     #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     hwdec: Option<Hwdec>,
+
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    hdr_mode: Option<HdrMode>,
+
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    deband: Option<bool>,
+
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    smooth_motion: Option<bool>,
+
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    demuxer_cache_size: Option<String>,
 
     #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     startup_window_mode: Option<StartupWindowMode>,
@@ -271,6 +321,18 @@ impl SettingsData {
         if let Some(v) = file.hwdec {
             self.hwdec = v;
         }
+        if let Some(v) = file.hdr_mode {
+            self.hdr_mode = v;
+        }
+        if let Some(v) = file.deband {
+            self.deband = v;
+        }
+        if let Some(v) = file.smooth_motion {
+            self.smooth_motion = v;
+        }
+        if let Some(v) = file.demuxer_cache_size {
+            self.demuxer_cache_size = normalize_demuxer_cache_size(&v);
+        }
         if let Some(v) = file.startup_window_mode {
             self.startup_window_mode = v;
         }
@@ -375,6 +437,11 @@ impl SettingsData {
                 .map(|s| s.as_str().to_owned()),
             window_maximized: Some(self.window.maximized),
             hwdec: (self.hwdec != Hwdec::default()).then_some(self.hwdec),
+            hdr_mode: (self.hdr_mode != HdrMode::default()).then_some(self.hdr_mode),
+            deband: self.deband.then_some(true),
+            smooth_motion: self.smooth_motion.then_some(true),
+            demuxer_cache_size: (!self.demuxer_cache_size.is_empty())
+                .then(|| self.demuxer_cache_size.clone()),
             startup_window_mode: (self.startup_window_mode != StartupWindowMode::default())
                 .then_some(self.startup_window_mode),
             audio_passthrough: (!self.audio_passthrough.is_empty())
@@ -614,6 +681,63 @@ pub fn hwdec() -> Hwdec {
 pub fn set_hwdec(v: Hwdec) {
     state().lock().data.hwdec = v;
 }
+
+pub fn hdr_mode() -> HdrMode {
+    state().lock().data.hdr_mode
+}
+
+pub fn set_hdr_mode(v: HdrMode) {
+    state().lock().data.hdr_mode = v;
+}
+
+bool_accessors!(deband, set_deband, deband);
+bool_accessors!(smooth_motion, set_smooth_motion, smooth_motion);
+
+/// Normalize an mpv `demuxer-max-bytes` size string.
+///
+/// Accepts a positive integer (interpreted as MiB, e.g. `"512"` -> `"512MiB"`)
+/// or a positive integer with a standard mpv unit (`K`, `KiB`, `M`, `MiB`,
+/// `G`, `GiB`, case-insensitive). Empty or invalid input returns `""` so mpv's
+/// own default remains in charge.
+pub fn normalize_demuxer_cache_size(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let digit_end = trimmed
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(trimmed.len());
+    if digit_end == 0 {
+        return String::new();
+    }
+    let Ok(amount) = trimmed[..digit_end].parse::<u64>() else {
+        return String::new();
+    };
+    if amount == 0 {
+        return String::new();
+    }
+    let unit_raw = trimmed[digit_end..].trim();
+    let canonical_unit = match unit_raw.to_ascii_lowercase().as_str() {
+        "" | "mib" | "mb" => "MiB",
+        "m" => "M",
+        "k" => "K",
+        "kib" | "kb" => "KiB",
+        "g" => "G",
+        "gib" | "gb" => "GiB",
+        _ => return String::new(),
+    };
+    format!("{amount}{canonical_unit}")
+}
+
+pub fn demuxer_cache_size() -> String {
+    state().lock().data.demuxer_cache_size.clone()
+}
+
+pub fn set_demuxer_cache_size(raw: &str) -> String {
+    let normalized = normalize_demuxer_cache_size(raw);
+    state().lock().data.demuxer_cache_size = normalized.clone();
+    normalized
+}
 string_accessors!(audio_passthrough, set_audio_passthrough, audio_passthrough);
 string_accessors!(audio_channels, set_audio_channels, audio_channels);
 string_accessors!(log_level, set_log_level, log_level);
@@ -770,8 +894,9 @@ fn normalize_video_codecs(codecs: impl IntoIterator<Item = String>) -> Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::{
-        LogicalSize, PhysicalSize, ScreenName, SettingsData, SettingsFile, WindowDecorations,
-        WindowPlacement, WindowPos, default_device_name, normalize_device_name,
+        HdrMode, LogicalSize, PhysicalSize, ScreenName, SettingsData, SettingsFile,
+        WindowDecorations, WindowPlacement, WindowPos, default_device_name,
+        normalize_demuxer_cache_size, normalize_device_name,
     };
 
     const PLATFORM: &str = "platform-host";
@@ -849,6 +974,10 @@ mod tests {
             hwdec: "no"
                 .parse()
                 .expect("software decoding is offered everywhere"),
+            hdr_mode: HdrMode::Enabled,
+            deband: true,
+            smooth_motion: true,
+            demuxer_cache_size: "512MiB".into(),
             startup_window_mode: super::StartupWindowMode::Maximized,
             audio_passthrough: "eac3".into(),
             audio_channels: "stereo".into(),
@@ -888,6 +1017,10 @@ mod tests {
                 "windowScreen",
                 "windowMaximized",
                 "hwdec",
+                "hdrMode",
+                "deband",
+                "smoothMotion",
+                "demuxerCacheSize",
                 "startupWindowMode",
                 "audioPassthrough",
                 "audioExclusive",
@@ -1189,5 +1322,45 @@ mod tests {
     fn clears_override_when_whitespace_padded_default() {
         let padded = format!("  {}  ", PLATFORM);
         assert_eq!(normalize_device_name(&padded, PLATFORM), "");
+    }
+
+    #[test]
+    fn normalizes_valid_demuxer_cache_sizes_and_rejects_invalid() {
+        assert_eq!(normalize_demuxer_cache_size(""), "");
+        assert_eq!(normalize_demuxer_cache_size("   "), "");
+        assert_eq!(normalize_demuxer_cache_size("0"), "");
+        assert_eq!(normalize_demuxer_cache_size("0MiB"), "");
+        assert_eq!(normalize_demuxer_cache_size("-512"), "");
+        assert_eq!(normalize_demuxer_cache_size("abc"), "");
+        assert_eq!(normalize_demuxer_cache_size("512TB"), "");
+        assert_eq!(normalize_demuxer_cache_size("512"), "512MiB");
+        assert_eq!(normalize_demuxer_cache_size(" 256 mib "), "256MiB");
+        assert_eq!(normalize_demuxer_cache_size("1GiB"), "1GiB");
+        assert_eq!(normalize_demuxer_cache_size("2g"), "2G");
+        assert_eq!(normalize_demuxer_cache_size("65536kib"), "65536KiB");
+    }
+
+    #[test]
+    fn mpv_playback_settings_roundtrip_and_omit_defaults() {
+        let defaults = SettingsData::default();
+        let json = serde_json::to_string(&defaults.to_file()).expect("serializes");
+        assert!(!json.contains("hdrMode"));
+        assert!(!json.contains("deband"));
+        assert!(!json.contains("smoothMotion"));
+        assert!(!json.contains("demuxerCacheSize"));
+
+        let mut data = SettingsData::default();
+        let file: SettingsFile = serde_json::from_str(
+            r#"{"hdrMode":"enabled","deband":true,"smoothMotion":true,"demuxerCacheSize":"512"}"#,
+        )
+        .expect("parses");
+        data.overlay(file);
+        assert_eq!(data.hdr_mode, HdrMode::Enabled);
+        assert!(data.deband);
+        assert!(data.smooth_motion);
+        assert_eq!(data.demuxer_cache_size, "512MiB");
+        assert_eq!(HdrMode::Auto.boot_override(), None);
+        assert_eq!(HdrMode::Enabled.boot_override(), Some("yes"));
+        assert_eq!(HdrMode::Disabled.boot_override(), Some("no"));
     }
 }

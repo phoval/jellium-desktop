@@ -48,6 +48,22 @@ pub struct JfnMpvBoot {
     /// order in charge. A `gpu-api` in the user's mpv.conf still wins,
     /// because mpv.conf is parsed inside `mpv_initialize`.
     pub gpu_api: *const c_char,
+    /// Directory for mpv's compiled GPU shader cache (`gpu-shader-cache-dir`).
+    pub gpu_shader_cache_dir: *const c_char,
+    /// Optional DXGI adapter description (`d3d11-adapter`, Windows only) to
+    /// align mpv's D3D11 device with the overlay/CEF GPU adapter.
+    pub d3d11_adapter: *const c_char,
+    /// Optional `target-colorspace-hint` override (`"yes"` / `"no"`); null
+    /// leaves mpv's default (and user `mpv.conf`) in charge.
+    pub target_colorspace_hint: *const c_char,
+    /// When set, enables `deband=yes` before `mpv.conf` is parsed.
+    pub deband: bool,
+    /// When set, enables `video-sync=display-resample`, `interpolation=yes`,
+    /// and `tscale=oversample` before `mpv.conf` is parsed.
+    pub smooth_motion: bool,
+    /// Optional `demuxer-max-bytes` size string (e.g. `"512MiB"`); null/empty
+    /// leaves mpv's default in charge.
+    pub demuxer_max_bytes: *const c_char,
     pub user_agent: *const c_char,
     /// Optional `--audio-spdif` codecs (e.g. `"ac3,dts-hd,eac3,truehd"`).
     pub audio_passthrough: *const c_char,
@@ -317,6 +333,34 @@ fn apply_boot_options(handle: &Handle, boot: &JfnMpvBoot) -> crate::error::Resul
         set("gpu-api", api)?;
     }
     *boot_gpu_api_slot().lock() = gpu_api;
+    if let Some(dir) = unsafe { cstr_opt(boot.gpu_shader_cache_dir) }
+        && !dir.is_empty()
+    {
+        set("gpu-shader-cache-dir", &dir)?;
+    }
+    if let Some(adapter) = unsafe { cstr_opt(boot.d3d11_adapter) }
+        && !adapter.is_empty()
+    {
+        set("d3d11-adapter", &adapter)?;
+    }
+    if let Some(hint) = unsafe { cstr_opt(boot.target_colorspace_hint) }
+        && !hint.is_empty()
+    {
+        set("target-colorspace-hint", &hint)?;
+    }
+    if boot.deband {
+        set_flag("deband", true)?;
+    }
+    if boot.smooth_motion {
+        set("video-sync", "display-resample")?;
+        set_flag("interpolation", true)?;
+        set("tscale", "oversample")?;
+    }
+    if let Some(bytes) = unsafe { cstr_opt(boot.demuxer_max_bytes) }
+        && !bytes.is_empty()
+    {
+        set("demuxer-max-bytes", &bytes)?;
+    }
     if let Some(geom) = unsafe { cstr_opt(boot.geometry) } {
         set("geometry", &geom)?;
     }

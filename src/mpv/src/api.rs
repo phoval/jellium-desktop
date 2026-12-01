@@ -167,6 +167,47 @@ pub fn jfn_mpv_apply_hwdec(hwdec: &str, gpu_api: Option<&str>) -> HwdecApply {
     HwdecApply::Applied
 }
 
+/// Apply `target-colorspace-hint` (`"auto"`, `"yes"`, or `"no"`) to the live
+/// player (`vo=gpu-next` HDR passthrough hint).
+pub fn jfn_mpv_set_target_colorspace_hint(value: &str) {
+    if let Ok(c) = CString::new(value) {
+        unsafe { set_str(c"target-colorspace-hint", &c) };
+    }
+}
+
+/// Toggle mpv's GPU debanding filter (`deband`) on the live player.
+pub fn jfn_mpv_set_deband(enabled: bool) {
+    unsafe { set_flag(c"deband", enabled) };
+}
+
+/// Toggle smooth-motion temporal interpolation (`video-sync=display-resample`
+/// + `interpolation=yes` + `tscale=oversample`) on the live player.
+pub fn jfn_mpv_set_smooth_motion(enabled: bool) {
+    if enabled {
+        unsafe {
+            set_str(c"video-sync", c"display-resample");
+            set_str(c"tscale", c"oversample");
+            set_flag(c"interpolation", true);
+        }
+    } else {
+        unsafe {
+            set_flag(c"interpolation", false);
+            set_str(c"video-sync", c"audio");
+        }
+    }
+}
+
+/// Apply `demuxer-max-bytes` (e.g. `"512MiB"`) to the live player. Empty
+/// strings are ignored so mpv's current/default value stays intact.
+pub fn jfn_mpv_set_demuxer_max_bytes(size: &str) {
+    if size.is_empty() {
+        return;
+    }
+    if let Ok(c) = CString::new(size) {
+        unsafe { set_str(c"demuxer-max-bytes", &c) };
+    }
+}
+
 /// Sync int property read. Writes the value into `*out` and returns
 /// libmpv's error code (0 on success, negative on failure). NULL `out`
 /// or missing handle returns `MPV_ERROR_INVALID_PARAMETER` (-4).

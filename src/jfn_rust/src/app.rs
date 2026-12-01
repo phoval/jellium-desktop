@@ -250,6 +250,12 @@ struct MpvInitOptions<'a> {
     boot_window_max: bool,
     embed_wid: Option<i64>,
     hwdec: jfn_config::Hwdec,
+    gpu_shader_cache_dir: Option<&'a str>,
+    d3d11_adapter: Option<&'a str>,
+    hdr_mode: jfn_config::HdrMode,
+    deband: bool,
+    smooth_motion: bool,
+    demuxer_max_bytes: &'a str,
     audio_passthrough: &'a str,
     audio_exclusive: bool,
     audio_channels: &'a str,
@@ -265,6 +271,10 @@ fn init_mpv_handle(opts: MpvInitOptions<'_>) -> *mut jfn_mpv::sys::mpv_handle {
     };
     let hwdec_c = cs(opts.hwdec.as_str());
     let gpu_api_c = opts.hwdec.gpu_api().map(cs);
+    let shader_cache_c = opts.gpu_shader_cache_dir.map(cs);
+    let d3d11_adapter_c = opts.d3d11_adapter.map(cs);
+    let hdr_hint_c = opts.hdr_mode.boot_override().map(cs);
+    let demuxer_max_bytes_c = cs(opts.demuxer_max_bytes);
     let user_agent_c = cs(&format!("JelliumDesktop/{}", APP_VERSION_FULL));
     let passthrough_c = cs(opts.audio_passthrough);
     let channels_c = cs(opts.audio_channels);
@@ -273,6 +283,16 @@ fn init_mpv_handle(opts: MpvInitOptions<'_>) -> *mut jfn_mpv::sys::mpv_handle {
         display_backend: opts.backend_byte,
         hwdec: hwdec_c.as_ptr(),
         gpu_api: gpu_api_c.as_ref().map_or(ptr::null(), |c| c.as_ptr()),
+        gpu_shader_cache_dir: shader_cache_c.as_ref().map_or(ptr::null(), |c| c.as_ptr()),
+        d3d11_adapter: d3d11_adapter_c.as_ref().map_or(ptr::null(), |c| c.as_ptr()),
+        target_colorspace_hint: hdr_hint_c.as_ref().map_or(ptr::null(), |c| c.as_ptr()),
+        deband: opts.deband,
+        smooth_motion: opts.smooth_motion,
+        demuxer_max_bytes: if opts.demuxer_max_bytes.is_empty() {
+            ptr::null()
+        } else {
+            demuxer_max_bytes_c.as_ptr()
+        },
         user_agent: user_agent_c.as_ptr(),
         audio_passthrough: if opts.audio_passthrough.is_empty() {
             ptr::null()
@@ -1116,6 +1136,20 @@ fn run_app(
     // when mpv owns the window; toplevel-owning backends size and
     // position/maximize the host window themselves.
     let backend_byte: u8 = plat().display() as u8;
+    let shader_cache_dir = jfn_paths::mpv_shader_cache_dir()
+        .to_str()
+        .map(str::to_owned);
+    // On Windows, open the overlay D3D12 device first so mpv's D3D11 VO can
+    // target the exact same DXGI adapter (via `d3d11-adapter`) as wgpu and
+    // CEF (`--use-adapter-luid`), avoiding cross-GPU copies on hybrid laptops.
+    #[cfg(windows)]
+    let d3d11_adapter = jfn_gpu_paint::Surfaces::init(None).map(|gpu| gpu.diagnostics().name);
+    #[cfg(not(windows))]
+    let d3d11_adapter: Option<String> = None;
+    let hdr_mode = jfn_config::hdr_mode();
+    let deband = jfn_config::deband();
+    let smooth_motion = jfn_config::smooth_motion();
+    let demuxer_cache_size = jfn_config::demuxer_cache_size();
     let mpv_started = std::time::Instant::now();
     let raw = init_mpv_handle(MpvInitOptions {
         backend_byte,
@@ -1125,6 +1159,12 @@ fn run_app(
         boot_window_max: mpv_boot.as_ref().is_some_and(|w| w.maximized),
         embed_wid: plat().mpv_host().embed_wid(),
         hwdec: opts.hwdec,
+        gpu_shader_cache_dir: shader_cache_dir.as_deref(),
+        d3d11_adapter: d3d11_adapter.as_deref(),
+        hdr_mode,
+        deband,
+        smooth_motion,
+        demuxer_max_bytes: &demuxer_cache_size,
         audio_passthrough: &opts.audio_passthrough,
         audio_exclusive: opts.audio_exclusive,
         audio_channels: &opts.audio_channels,
@@ -1137,10 +1177,19 @@ fn run_app(
     let mut resources = resources.with_mpv(mpv);
     tracing::info!(
         target: "Main",
-        "[FLOW] mpv handle initialized in {} ms ([mpv-video-decode] hwdec={} gpu-api={}; mpv decode is independent of [cef-angle] and [overlay-d3d12])",
+        "[FLOW] mpv handle initialized in {} ms ([mpv-video-decode] hwdec={} gpu-api={} d3d11-adapter={} hdr={} deband={} smooth-motion={} cache={})",
         mpv_started.elapsed().as_millis(),
         opts.hwdec.as_str(),
         opts.hwdec.gpu_api().unwrap_or("auto"),
+        d3d11_adapter.as_deref().unwrap_or("auto"),
+        hdr_mode.as_mpv_str(),
+        deband,
+        smooth_motion,
+        if demuxer_cache_size.is_empty() {
+            "default"
+        } else {
+            demuxer_cache_size.as_str()
+        },
     );
 
     if !jfn_playback::ingest_driver::jfn_playback_observe_mpv_properties(backend_byte) {
